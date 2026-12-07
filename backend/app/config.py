@@ -32,6 +32,14 @@ DEFAULT_SECRET_KEY = "asportal-dev-only-not-for-production"
 SECRET_KEY = (os.getenv("SECRET_KEY") or "").strip() or DEFAULT_SECRET_KEY
 SECRET_KEY_IS_DEFAULT = SECRET_KEY == DEFAULT_SECRET_KEY
 
+# CS 외근 사이트 로그인 = NAS SSO(OIDC). env 이름은 CRM 과 같다(사이트마다 .env 가 따로) — CS 사이트용으로 따로 등록한 앱의 값
+OIDC_DISCOVERY_URL = os.getenv("OIDC_DISCOVERY_URL", "")
+OIDC_INTERNAL_DISCOVERY_URL = os.getenv("OIDC_INTERNAL_DISCOVERY_URL") or OIDC_DISCOVERY_URL
+OIDC_CLIENT_ID = os.getenv("OIDC_CLIENT_ID", "")
+OIDC_CLIENT_SECRET = os.getenv("OIDC_CLIENT_SECRET", "")
+OIDC_REDIRECT_URI = os.getenv("OIDC_REDIRECT_URI", "")
+CS_TOKEN_DAYS = 30   # 폰에서 자주 로그인하지 않게 길게 — 대신 요청마다 계정 상태를 다시 본다
+
 # 사진 폴더. 운영은 NAS 공유 폴더(UNC 경로) — crm-rma 가 /data/uploads/as 로 보는 바로 그 폴더
 AS_UPLOAD_DIR = Path(os.getenv("AS_UPLOAD_DIR") or (BASE_DIR / "uploads" / "as"))
 
