@@ -9,13 +9,13 @@
 import hmac
 import secrets
 from datetime import date
-from typing import Optional
+from typing import Any, Optional
 from urllib.parse import quote, urlencode
 
 from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, RedirectResponse
 from sqlalchemy import or_
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, contains_eager
 
 from ..config import OIDC_CLIENT_ID, OIDC_REDIRECT_URI
 from ..database import get_db
@@ -45,6 +45,7 @@ DONE_ALREADY = "이미 작업 완료 보고를 했습니다"
 DONE_NO_UPLOAD = "작업 완료 보고 뒤에는 사진을 올릴 수 없습니다"
 DONE_NO_DELETE = "작업 완료 보고 뒤에는 사진을 지울 수 없습니다"
 LOG_KIND_GROUP = "AS_LOG_KIND"
+PRODUCT_GROUP = "AS_PRODUCT_GROUP"
 PHRASE_GROUP = "AS_FIELD_PHRASE"
 CONTENT_MAX = 4000
 LIST_MAX = 200
@@ -71,7 +72,7 @@ def _head(text: Optional[str]) -> str:
 def _row(c: AsCase) -> dict:
     return {
         "id": c.id, "as_no": c.as_no, "company_name": c.company.name if c.company else None,
-        "site_name": c.site_name, "symptom_head": _head(c.symptom), "received_date": c.received_date,
+        "site_name": c.site_name, "model_text": c.model_text, "symptom_head": _head(c.symptom), "received_date": c.received_date,
         "status_label": STATUS_LABEL.get(c.status, c.status), "field_done_at": c.field_done_at,
     }
 
@@ -101,7 +102,9 @@ def _detail(db: Session, c: AsCase, me: AppUser) -> dict:
     d = _row(c)
     d.update({f: getattr(c, f) for f in (
         "site_address", "site_address_detail", "site_phone", "reporter_name", "reporter_phone",
-        "item_name", "part_no", "qty", "symptom", "field_done_by_name")})
+        "item_name", "part_no", "qty", "symptom", "field_done_by_name", "product_group")})
+    d["product_group_name"] = (code_names(db, PRODUCT_GROUP).get(c.product_group, c.product_group)
+                               if c.product_group else None)
     logs = (db.query(AsCaseLog).filter(AsCaseLog.case_id == c.id)
             .order_by(AsCaseLog.log_date, AsCaseLog.id).all())
     photos = db.query(AsCasePhoto).filter(AsCasePhoto.case_id == c.id).order_by(AsCasePhoto.id).all()
@@ -159,7 +162,7 @@ def _front(**fragment) -> RedirectResponse:
 
 
 @router.get("/oidc/login")
-async def oidc_login():
+async def oidc_login(request: Request):
     if not cs_enabled():
         return _front(error=NOT_READY_MSG)
     try:
@@ -175,7 +178,10 @@ async def oidc_login():
         "state": state,
     }
     res = RedirectResponse(meta["authorization_endpoint"] + "?" + urlencode(params), status_code=302)
-    res.set_cookie(STATE_COOKIE, state, httponly=True, samesite="lax", max_age=600, path=STATE_COOKIE_PATH)
+    # https 로 돌아오는 주소면 secure (IIS 뒤에서는 요청이 http 로 보일 수 있어 돌아올 주소도 본다)
+    secure = request.url.scheme == "https" or OIDC_REDIRECT_URI.lower().startswith("https://")
+    res.set_cookie(STATE_COOKIE, state, httponly=True, samesite="lax", max_age=600, path=STATE_COOKIE_PATH,
+                   secure=secure)
     return res
 
 
@@ -215,7 +221,8 @@ def options(db: Session = Depends(get_db), user: AppUser = Depends(get_cs_user))
 
 @router.get("/cases")
 def list_cases(q: str = "", db: Session = Depends(get_db), user: AppUser = Depends(get_cs_user)):
-    qry = visible_cases(db).outerjoin(Company, Company.id == AsCase.company_id)
+    qry = (visible_cases(db).outerjoin(Company, Company.id == AsCase.company_id)
+           .options(contains_eager(AsCase.company)))   # 줄마다 회사를 따로 읽지 않게
     q = (q or "").strip()
     if q:
         like = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
@@ -233,9 +240,10 @@ def get_case(case_id: int, db: Session = Depends(get_db), user: AppUser = Depend
 # ---- 현장 기록 ----
 
 @router.post("/cases/{case_id}/logs", status_code=201)
-def add_log(case_id: int, payload: dict = Body(...), db: Session = Depends(get_db),
+def add_log(case_id: int, payload: Any = Body(None), db: Session = Depends(get_db),
             user: AppUser = Depends(get_cs_user)):
     c = _get_case(db, case_id)
+    payload = _body(payload)
     log = AsCaseLog(case_id=c.id, source="field", created_by_user_id=user.id, created_by_name=_name(user),
                     content=_clean_content(payload.get("content")), kind=_clean_kind(payload.get("kind")),
                     log_date=_clean_date(payload.get("log_date")))
@@ -247,7 +255,7 @@ def add_log(case_id: int, payload: dict = Body(...), db: Session = Depends(get_d
 
 
 @router.put("/cases/{case_id}/logs/{log_id}")
-def edit_log(case_id: int, log_id: int, payload: dict = Body(...), db: Session = Depends(get_db),
+def edit_log(case_id: int, log_id: int, payload: Any = Body(None), db: Session = Depends(get_db),
              user: AppUser = Depends(get_cs_user)):
     c = _get_case(db, case_id)
     log = db.get(AsCaseLog, log_id)
@@ -255,6 +263,7 @@ def edit_log(case_id: int, log_id: int, payload: dict = Body(...), db: Session =
         raise HTTPException(404, LOG_NOT_FOUND)
     if not _is_mine_log(log, user):
         raise HTTPException(403, NOT_MY_LOG)
+    payload = _body(payload)
     content = _clean_content(payload.get("content"))
     kind = _clean_kind(payload.get("kind")) if "kind" in payload else log.kind
     log_date = _clean_date(payload.get("log_date")) if "log_date" in payload else log.log_date
@@ -320,7 +329,7 @@ def get_photo(pid: int, db: Session = Depends(get_db), user: AppUser = Depends(g
 # ---- 작업 완료 보고 ----
 
 @router.post("/cases/{case_id}/done")
-def report_done(case_id: int, payload: Optional[dict] = Body(None), db: Session = Depends(get_db),
+def report_done(case_id: int, payload: Any = Body(None), db: Session = Depends(get_db),
                 user: AppUser = Depends(get_cs_user)):
     c = _get_case(db, case_id)
     note = _body(payload).get("note")

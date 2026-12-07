@@ -40,6 +40,7 @@ class CsApiTest(unittest.TestCase):
         self.db.add_all([Company(id=1, name="가마트"), Company(id=2, name="나식당")])
         codes = {
             "AS_LOG_KIND": [("VISIT", "방문"), ("IN", "입수"), ("PICKUP", "회수"), ("MEMO", "메모"), ("CANCEL", "고객 취소")],
+            "AS_PRODUCT_GROUP": [("T10", "T10형")],
             "AS_FIELD_PHRASE": [("F02", "증상 재현 안 됨", 1, "Y"), ("F01", "증상 확인함", 0, "Y"), ("F03", "안 쓰는 문구", 2, "N")],
         }
         for gc, rows in codes.items():
@@ -165,7 +166,7 @@ class CsApiTest(unittest.TestCase):
     def test_detail(self):
         cid = self.case(site_name="강남점", site_address="서울 강남구 테헤란로 1", site_address_detail="2층",
                         site_phone="02-000-0000", reporter_name="홍길동", reporter_phone="010-1111-2222",
-                        item_name="키오스크", part_no="KJC-1")
+                        item_name="키오스크", part_no="KJC-1", model_text="고객이 쓴 모델", product_group="T10")
         self.db.add_all([
             AsCaseLog(case_id=cid, log_date="2026-12-03", kind="IN", content="사무실 기록", created_by_name="직원1"),
             AsCaseLog(case_id=cid, log_date="2026-12-02", kind="VISIT", content="이기사 기록", source="field",
@@ -181,7 +182,8 @@ class CsApiTest(unittest.TestCase):
                      ("site_address_detail", "2층"), ("site_phone", "02-000-0000"), ("reporter_name", "홍길동"),
                      ("reporter_phone", "010-1111-2222"), ("item_name", "키오스크"), ("part_no", "KJC-1"),
                      ("qty", 1), ("symptom", "화면이 안 나와요\n둘째 줄"), ("status_label", "미결"),
-                     ("field_done_by_name", None)):
+                     ("field_done_by_name", None), ("model_text", "고객이 쓴 모델"), ("product_group", "T10"),
+                     ("product_group_name", "T10형")):
             self.assertEqual(d[k], v, k)
         self.assertEqual([(l["content"], l["source"], l["kind_name"], l["mine"]) for l in d["logs"]],
                          [("이기사 기록", "field", "방문", False), ("사무실 기록", None, "입수", False),
@@ -189,6 +191,39 @@ class CsApiTest(unittest.TestCase):
         self.assertIsNone(d["logs"][0]["updated"])
         self.assertEqual([(p["uploaded_by"], p["mine"]) for p in d["photos"]], [("customer", False), ("field", True)])
         self.assertEqual(d["photos"][1]["uploaded_by_name"], "김기사")
+        row = self.client.get("/api/cs/cases", headers=self.h()).json()["rows"][0]
+        self.assertEqual(row["model_text"], "고객이 쓴 모델")
+        blank = self.case()
+        d = self.client.get(f"/api/cs/cases/{blank}", headers=self.h()).json()
+        self.assertEqual((d["model_text"], d["product_group"], d["product_group_name"]), (None, None, None))
+
+    def test_list_loads_companies_in_one_query(self):
+        for i in range(5):
+            self.case(company_id=1 + i % 2)
+        self.db.expire_all()
+        from sqlalchemy import event
+        stmts = []
+        listener = lambda *a: stmts.append(a[2])
+        event.listen(self.db.get_bind(), "before_cursor_execute", listener)
+        try:
+            rows = self.client.get("/api/cs/cases", headers=self.h()).json()["rows"]
+        finally:
+            event.remove(self.db.get_bind(), "before_cursor_execute", listener)
+        self.assertEqual(len(rows), 5)
+        self.assertEqual([r["company_name"] for r in rows].count("가마트"), 3)
+        self.assertEqual(len([q for q in stmts if "company" in q]), 1, stmts)   # 목록 한 번 — 회사를 줄마다 따로 읽지 않는다
+
+    def test_non_object_body_is_korean_400(self):
+        cid = self.case()
+        mine = self.add_log(cid).json()["id"]
+        for method, url in (("post", f"/api/cs/cases/{cid}/logs"), ("put", f"/api/cs/cases/{cid}/logs/{mine}"),
+                            ("post", f"/api/cs/cases/{cid}/done")):
+            for body in ([1, 2], "글", 3):
+                r = self.client.request(method.upper(), url, json=body, headers=self.h())
+                self.assertEqual((r.status_code, r.json()["detail"]), (400, "입력값 형식이 올바르지 않습니다"), (url, body))
+        self.assertIsNone(self.row(cid).field_done_at)
+        r = self.client.post(f"/api/cs/cases/{cid}/logs", headers=self.h())   # 몸통 없음 → 내용 없음
+        self.assertEqual((r.status_code, r.json()["detail"]), (400, "내용을 입력해 주세요"))
 
     # ---- 현장 기록 ----
     def test_add_log(self):
@@ -346,6 +381,16 @@ class CsApiTest(unittest.TestCase):
         self.assertEqual(q["response_type"], ["code"])
         self.assertTrue(q["state"][0])
         self.assertEqual(r.cookies.get(cs_mod.STATE_COOKIE), q["state"][0])
+        cookie = r.headers["set-cookie"].lower()
+        self.assertIn("httponly", cookie)
+        self.assertNotIn("secure", cookie)   # http 시험 서버 · 돌아올 주소 없음
+        with mock.patch.object(cs_mod, "oidc_metadata", mock.AsyncMock(return_value=meta)),                 mock.patch.object(cs_mod, "OIDC_REDIRECT_URI", "https://cs.example/api/cs/oidc/callback"):
+            r = self.client.get("/api/cs/oidc/login", follow_redirects=False)
+        self.assertIn("secure", r.headers["set-cookie"].lower())
+        r = TestClient(self.client.app, base_url="https://testserver")
+        with mock.patch.object(cs_mod, "oidc_metadata", mock.AsyncMock(return_value=meta)):
+            r = r.get("/api/cs/oidc/login", follow_redirects=False)
+        self.assertIn("secure", r.headers["set-cookie"].lower())
 
     def callback(self, state="s1", cookie="s1", claims=None, exc=None):
         ex = mock.AsyncMock(return_value=claims or {"preferred_username": "kim"}, side_effect=exc)
