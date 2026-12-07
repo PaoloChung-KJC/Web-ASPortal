@@ -499,11 +499,8 @@ input[type="date"]::-webkit-date-and-time-value { text-align: left; }
   .info dt { padding: 10px 14px; }
 }
 .link-act { font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
-.link-sub {
-  display: inline-block; margin-left: 4px; padding: 0 6px; vertical-align: 1px;
-  font-size: 12px; font-weight: 700; color: var(--accent-strong); text-decoration: none;
-  border: 1px solid #b9cff3; border-radius: 4px; background: var(--accent-soft);
-}
+/* "지도" · "전화": 꼬리표 칸 없이 작은 밑줄 글자 */
+.link-sub { margin-left: 4px; font-size: 13px; font-weight: 600; color: var(--accent-strong); }
 
 /* 사진 · 영상 묶음 */
 .media-group + .media-group { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line); }
@@ -519,8 +516,8 @@ input[type="date"]::-webkit-date-and-time-value { text-align: left; }
 .log-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: 14px; color: var(--muted); }
 .log-date { font-weight: 700; color: var(--text); font-variant-numeric: tabular-nums; }
 .log-kind { font-weight: 700; color: #3b4352; }
-.log-src { padding: 0 6px; border: 1px solid var(--line-strong); border-radius: 4px; font-size: 12px; font-weight: 700; color: #3b4352; background: var(--grey-soft); }
-.log-field .log-src { border-color: #b9cff3; color: var(--accent-strong); background: var(--accent-soft); }
+.log-src { font-size: 13px; font-weight: 600; color: var(--muted); } /* 칸 없이 회색 글자 */
+.log-field .log-src { color: var(--accent-strong); }
 .log-edit-btn { margin-left: auto; }
 .log-content { margin-top: 4px; font-size: 15px; }
 .log-upd { margin-top: 4px; font-size: 13px; color: var(--muted); }

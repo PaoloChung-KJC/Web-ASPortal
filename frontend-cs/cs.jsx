@@ -522,7 +522,8 @@ function PhraseSheet({ phrases, selected, onDone, onClose }) {
 }
 
 // 작업 완료 보고 확인 창 (메모는 써도 되고 안 써도 된다)
-function DoneSheet({ busy, onSubmit, onClose }) {
+// error: 보고 실패 문구(409 밖) — 창을 닫지 않고 쓴 메모를 둔 채 창 안에 보여 준다
+function DoneSheet({ busy, error, onSubmit, onClose }) {
   const [note, setNote] = useState("");
   const boxRef = useRef(null);
   const close = useCallback(() => { if (!busy) onClose(); }, [busy, onClose]);
@@ -535,6 +536,7 @@ function DoneSheet({ busy, onSubmit, onClose }) {
           <button type="button" className="sheet-close" onClick={close} aria-label="닫기">✕</button>
         </div>
         <div className="sheet-body">
+          {error && <Banner kind="error">{error}</Banner>}
           <p className="done-ask">이 건의 현장 작업을 마쳤다고 사무실에 알릴까요?</p>
           <p className="field-hint">보고한 뒤에는 사진 · 영상을 더 올리거나 지울 수 없습니다. 글 기록은 계속 남길 수 있습니다.</p>
           <div className="field">
@@ -902,6 +904,7 @@ function LogEditForm({ log, kinds, busy, onSave, onCancel }) {
   const set = (k) => (e) => setF((x) => ({ ...x, [k]: e.target.value }));
   const submit = (e) => {
     e.preventDefault();
+    if (!f.log_date) { setError("날짜를 넣어 주세요"); return; }
     if (!f.content.trim()) { setError("내용을 입력해 주세요"); return; }
     setError("");
     onSave(f);
@@ -1092,6 +1095,7 @@ function Composer({ c, kinds, phrases, onPosted, begin, end, locked, pendingRef 
       setPhase("upload");
       let ok = 0;
       let lastErr = "";
+      let closed = false;
       for (let i = 0; i < todo.length; i++) {
         const it = todo[i];
         const label = it.kind === "video" ? "영상 올리는 중" : "사진 올리는 중";
@@ -1105,13 +1109,18 @@ function Composer({ c, kinds, phrases, onPosted, begin, end, locked, pendingRef 
         } catch (err) {
           if (err.status === 401) { end(); return; } // 로그인 화면으로 바뀐다
           lastErr = err.message;
+          if (err.status === 409) { closed = true; break; } // 그사이 작업 완료 보고됨 — 나머지도 안 된다
           setItems((list) => list.map((x) => (x.key === it.key ? { ...x, state: "fail", error: err.message } : x)));
-          if (err.status === 409) break; // 작업 완료 보고 뒤 — 나머지도 안 된다
         }
       }
       setUp(null);
       if (ok) out.push({ kind: "ok", text: `사진 · 영상 ${ok}개를 올렸습니다` });
-      if (ok < todo.length) out.push({ kind: "warn", text: `${todo.length - ok}개를 올리지 못했습니다 — ${lastErr || NET_MSG}. 아래 [실패한 것 다시 올리기]를 눌러 주세요` });
+      if (closed) {
+        // 남은 파일은 더 올릴 수 없으니 목록을 비우고, 건을 다시 읽어 '현장 완료 보고됨'으로 바꾼다
+        setItems((list) => { list.forEach((x) => { if (x.preview) URL.revokeObjectURL(x.preview); }); return []; });
+        out.push({ kind: "warn", text: `${todo.length - ok}개를 올리지 못했습니다 — ${lastErr}` });
+        changed = true;
+      } else if (ok < todo.length) out.push({ kind: "warn", text: `${todo.length - ok}개를 올리지 못했습니다 — ${lastErr || NET_MSG}. 아래 [실패한 것 다시 올리기]를 눌러 주세요` });
     }
     setMsgs(out);
     unlock();
@@ -1189,6 +1198,7 @@ function CaseScreen({ id, kinds, phrases }) {
   const [busy, setBusy] = useState(""); // remove | log | done
   const [editingId, setEditingId] = useState(null);
   const [askDone, setAskDone] = useState(false);
+  const [doneError, setDoneError] = useState("");
   const [viewer, setViewer] = useState(null); // {url, kind}
   const busyRef = useRef(false);
   const pendingRef = useRef(0);
@@ -1261,19 +1271,25 @@ function CaseScreen({ id, kinds, phrases }) {
       return;
     }
     setMsgs([]);
+    setDoneError("");
     setAskDone(true);
   };
   const reportDone = async (note) => {
     if (!begin("done")) return;
+    setDoneError("");
     try {
       const r = await api(`/cases/${id}/done`, { method: "POST", body: { note: note.trim() || null } });
       setC(r);
       setAskDone(false);
       setMsgs([{ kind: "ok", text: "작업 완료 보고를 올렸습니다" }]);
     } catch (e) {
-      setAskDone(false);
-      setMsgs([{ kind: "error", text: e.message }]);
-      if (e.status === 409) reload(true);
+      if (e.status === 409) { // 이미 보고됨 — 창을 닫고 건을 다시 읽는다
+        setAskDone(false);
+        setMsgs([{ kind: "error", text: e.message }]);
+        reload(true);
+      } else {
+        setDoneError(e.message); // 창은 그대로(쓴 메모 유지), 문구는 창 안에
+      }
     }
     end();
   };
@@ -1372,7 +1388,7 @@ function CaseScreen({ id, kinds, phrases }) {
         )}
       </div>
 
-      {askDone && <DoneSheet busy={busy === "done"} onSubmit={reportDone} onClose={closeDone} />}
+      {askDone && <DoneSheet busy={busy === "done"} error={doneError} onSubmit={reportDone} onClose={closeDone} />}
       {viewer && <PhotoViewer url={viewer.url} kind={viewer.kind} onClose={closeViewer} />}
     </section>
   );
