@@ -38,6 +38,20 @@ OIDC_INTERNAL_DISCOVERY_URL = os.getenv("OIDC_INTERNAL_DISCOVERY_URL") or OIDC_D
 OIDC_CLIENT_ID = os.getenv("OIDC_CLIENT_ID", "")
 OIDC_CLIENT_SECRET = os.getenv("OIDC_CLIENT_SECRET", "")
 OIDC_REDIRECT_URI = os.getenv("OIDC_REDIRECT_URI", "")
+
+
+def parse_tls_verify(raw):
+    """OIDC_TLS_VERIFY: 비었거나 1/true → 인증서 확인(True), 0/false → 끔(False, 쓸 때 경고), 그 밖 → CA 묶음 파일 경로."""
+    v = (raw or "").strip()
+    if v.lower() in ("", "1", "true"):
+        return True
+    if v.lower() in ("0", "false"):
+        return False
+    return v
+
+
+# SSO 서버와 주고받을 때 TLS 인증서 확인. CS 사이트는 바깥에 열려 있어 기본은 확인한다
+OIDC_TLS_VERIFY = parse_tls_verify(os.getenv("OIDC_TLS_VERIFY"))
 CS_TOKEN_DAYS = 30   # 폰에서 자주 로그인하지 않게 길게 — 대신 요청마다 계정 상태를 다시 본다
 
 # 사진 폴더. 운영은 NAS 공유 폴더(UNC 경로) — crm-rma 가 /data/uploads/as 로 보는 바로 그 폴더

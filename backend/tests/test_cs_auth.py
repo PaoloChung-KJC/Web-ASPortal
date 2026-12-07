@@ -12,6 +12,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from app.config import parse_tls_verify
 from app.database import Base
 from app.models import AppUser, AsPortalAccount
 from app.services import cs_auth, portal_auth
@@ -59,6 +60,7 @@ class CsAuthTest(unittest.TestCase):
         payload = jwt.get_unverified_claims(token)
         self.assertEqual(payload["aud"], "cs")
         self.assertEqual(payload["sub"], str(u.id))
+        self.assertLessEqual(abs(payload["iat"] - datetime.now(timezone.utc).timestamp()), 5)
         days = (datetime.fromtimestamp(payload["exp"], timezone.utc) - datetime.now(timezone.utc)).days
         self.assertIn(days, (29, 30))
         self.assertEqual(get_cs_user(cred(token), self.db).id, u.id)
@@ -156,6 +158,9 @@ class OidcTest(unittest.TestCase):
     def setUp(self):
         self.calls = []
         self.userinfo_status = 200
+        self.id_claims = {"iss": META["issuer"], "aud": "cs-client", "sub": "e", "email": "kim@x", "name": "김",
+                          "exp": int((datetime.now(timezone.utc) + timedelta(minutes=5)).timestamp())}
+        self.userinfo = {"sub": "e", "username": "kim"}
         for name, value in (("OIDC_DISCOVERY_URL", DISCOVERY), ("OIDC_INTERNAL_DISCOVERY_URL", INTERNAL),
                             ("OIDC_CLIENT_ID", "cs-client"), ("OIDC_CLIENT_SECRET", "cs-secret"),
                             ("OIDC_REDIRECT_URI", "https://cs.example.test/api/cs/oidc/callback")):
@@ -168,10 +173,10 @@ class OidcTest(unittest.TestCase):
             if url == INTERNAL:
                 return httpx.Response(200, json=dict(META))
             if url == META["token_endpoint"]:
-                id_token = jwt.encode({"sub": "e", "email": "kim@x", "name": "김"}, "idp-key", algorithm="HS256")
+                id_token = jwt.encode(self.id_claims, "idp-key", algorithm="HS256")
                 return httpx.Response(200, json={"access_token": "at-1", "id_token": id_token})
             if url == META["userinfo_endpoint"]:
-                return httpx.Response(self.userinfo_status, json={"username": "kim"})
+                return httpx.Response(self.userinfo_status, json=self.userinfo)
             return httpx.Response(404)
 
         p = patch.object(cs_auth.httpx, "AsyncClient", side_effect=lambda *a, **kw: _client_with(handler, *a, **kw))
@@ -221,6 +226,43 @@ class OidcTest(unittest.TestCase):
         self.assertEqual(cm.exception.status_code, 401)
         self.assertFalse(any(str(c.url) == META["userinfo_endpoint"] for c in self.calls))
 
+    def bad_response(self):
+        with self.assertRaises(HTTPException) as cm:
+            asyncio.run(exchange_code("abc"))
+        return cm.exception.status_code, cm.exception.detail
+
+    def test_id_token_public_issuer_and_aud_list_accepted(self):
+        self.id_claims.update(iss="https://sso.example.test/webman/sso", aud=["other", "cs-client"])
+        self.assertEqual(username_from_claims(asyncio.run(exchange_code("abc"))), "kim")
+
+    def test_id_token_iss_mismatch(self):
+        self.id_claims["iss"] = "https://evil.example.test/webman/sso"
+        self.assertEqual(self.bad_response(), (401, cs_auth.SSO_BAD_RESPONSE_MSG))
+
+    def test_id_token_aud_mismatch(self):
+        self.id_claims["aud"] = "crm-client"
+        self.assertEqual(self.bad_response(), (401, cs_auth.SSO_BAD_RESPONSE_MSG))
+
+    def test_id_token_expired_or_missing_exp(self):
+        self.id_claims["exp"] = int((datetime.now(timezone.utc) - timedelta(seconds=5)).timestamp())
+        self.assertEqual(self.bad_response(), (401, cs_auth.SSO_BAD_RESPONSE_MSG))
+        del self.id_claims["exp"]
+        self.assertEqual(self.bad_response(), (401, cs_auth.SSO_BAD_RESPONSE_MSG))
+
+    def test_userinfo_sub_mismatch(self):
+        self.userinfo = {"sub": "someone-else", "username": "boss"}
+        self.assertEqual(self.bad_response(), (401, cs_auth.SSO_BAD_RESPONSE_MSG))
+        self.userinfo = {"username": "boss"}   # sub 없음도 거절
+        self.assertEqual(self.bad_response(), (401, cs_auth.SSO_BAD_RESPONSE_MSG))
+
+    def test_tls_verify_used_for_every_call(self):
+        seen = []
+        real = cs_auth.httpx.AsyncClient.side_effect
+        with patch.object(cs_auth, "OIDC_TLS_VERIFY", "C:/certs/nas-ca.pem"),                 patch.object(cs_auth.httpx, "AsyncClient",
+                             side_effect=lambda *a, **kw: (seen.append(kw.get("verify")), real(*a, **kw))[1]):
+            asyncio.run(exchange_code("abc"))
+        self.assertEqual(seen, ["C:/certs/nas-ca.pem", "C:/certs/nas-ca.pem"])
+
     def test_unreachable_sso_server(self):
         def boom(request):
             raise httpx.ConnectError("down")
@@ -228,6 +270,15 @@ class OidcTest(unittest.TestCase):
             with self.assertRaises(HTTPException) as cm:
                 asyncio.run(oidc_metadata())
         self.assertEqual(cm.exception.status_code, 502)
+
+
+class TlsVerifySettingTest(unittest.TestCase):
+    def test_parse(self):
+        for raw in (None, "", " 1 ", "true", "TRUE"):
+            self.assertIs(parse_tls_verify(raw), True, raw)
+        for raw in ("0", "false", "False"):
+            self.assertIs(parse_tls_verify(raw), False, raw)
+        self.assertEqual(parse_tls_verify(" C:/certs/nas-ca.pem "), "C:/certs/nas-ca.pem")
 
 
 _REAL_ASYNC_CLIENT = httpx.AsyncClient

@@ -4,11 +4,17 @@
 _oidc_metadata · oidc_callback 과 같은 순서. CRM 과 달리 app_user 에 없는 아이디는 새로 만들지 않고 거절한다.
 토큰은 aud="cs" 로 고객 토큰(typ="portal")과 섞이지 않게 하고, 요청마다 cs_field_yn · use_yn · deleted_yn 을 다시 본다
 → CRM 에서 '외부 CS 접속'을 끄면 다음 요청부터 끊긴다.
+
+SSO 응답을 믿는 근거: SSO 서버와는 TLS 인증서를 확인한 통로로만 주고받고(OIDC_TLS_VERIFY, 기본 확인),
+id_token 은 iss(설정 문서의 issuer) · aud(OIDC_CLIENT_ID) · exp 를 확인하며, userinfo 는 sub 가 id_token 과 같을 때만 덮는다.
+id_token 서명(JWKS)은 보지 않는다 — 이 서버가 확인된 통로로 토큰 주소에서 직접 받은 것이라서.
 """
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 from typing import Optional
+
+import logging
 
 import httpx
 from fastapi import Depends, HTTPException, status
@@ -18,7 +24,7 @@ from sqlalchemy.orm import Session
 
 from ..config import (
     CS_TOKEN_DAYS, IS_SQLITE, OIDC_CLIENT_ID, OIDC_CLIENT_SECRET, OIDC_DISCOVERY_URL, OIDC_INTERNAL_DISCOVERY_URL,
-    OIDC_REDIRECT_URI, SECRET_KEY, SECRET_KEY_IS_DEFAULT,
+    OIDC_REDIRECT_URI, OIDC_TLS_VERIFY, SECRET_KEY, SECRET_KEY_IS_DEFAULT,
 )
 from ..database import get_db
 from ..models import AppUser
@@ -32,6 +38,9 @@ SSO_CONFIG_MSG = "OIDC 설정이 필요합니다"
 SSO_UNREACHABLE_MSG = "SSO 서버에 연결할 수 없습니다. 잠시 후 다시 시도해 주세요"
 SSO_FAIL_MSG = "SSO 인증에 실패했습니다. 다시 로그인해 주세요"
 SSO_NO_USER_MSG = "SSO 사용자 정보를 확인할 수 없습니다"
+SSO_BAD_RESPONSE_MSG = "SSO 응답을 확인하지 못했습니다"
+
+log = logging.getLogger(__name__)
 
 cs_bearer = HTTPBearer(auto_error=False)
 
@@ -54,10 +63,12 @@ def _allowed(user: Optional[AppUser]) -> bool:
 def create_cs_token(user: AppUser) -> str:
     if not cs_enabled():
         raise RuntimeError("SECRET_KEY 가 기본값이라 CS 토큰을 만들 수 없습니다")
+    now = datetime.now(timezone.utc)
     payload = {
         "sub": str(user.id),
         "aud": AUDIENCE,
-        "exp": datetime.now(timezone.utc) + timedelta(days=CS_TOKEN_DAYS),
+        "iat": now,
+        "exp": now + timedelta(days=CS_TOKEN_DAYS),
     }
     return jwt.encode(payload, SECRET_KEY, algorithm=ALGORITHM)
 
@@ -115,11 +126,11 @@ async def oidc_metadata() -> dict:
     if not (OIDC_CLIENT_ID and OIDC_CLIENT_SECRET and OIDC_REDIRECT_URI and OIDC_INTERNAL_DISCOVERY_URL):
         raise HTTPException(500, SSO_CONFIG_MSG)
     try:
-        # verify=False — CRM 과 같다(NAS 안쪽 주소의 인증서)
-        async with httpx.AsyncClient(verify=False, timeout=8) as client:
+        async with _sso_client() as client:
             r = await client.get(OIDC_INTERNAL_DISCOVERY_URL)
             r.raise_for_status()
             meta = r.json()
+        meta["_served_issuer"] = meta.get("issuer")   # 바깥 주소로 바꾸기 전 값 (id_token iss 비교용)
     except (httpx.HTTPError, ValueError):
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, SSO_UNREACHABLE_MSG)
     public_base = OIDC_DISCOVERY_URL.rsplit("/.well-known/openid-configuration", 1)[0] if OIDC_DISCOVERY_URL else ""
@@ -131,16 +142,35 @@ async def oidc_metadata() -> dict:
     return meta
 
 
+def _sso_client() -> httpx.AsyncClient:
+    if OIDC_TLS_VERIFY is False:
+        log.warning("OIDC_TLS_VERIFY=0 — SSO 서버 TLS 인증서를 확인하지 않습니다")
+    return httpx.AsyncClient(verify=OIDC_TLS_VERIFY, timeout=8)
+
+
+def _check_id_token(claims: dict, meta: dict) -> None:
+    """id_token 의 iss · aud · exp 확인. 안 맞으면 401."""
+    issuers = {meta.get("issuer"), meta.get("_served_issuer")} - {None, ""}
+    aud = claims.get("aud")
+    auds = aud if isinstance(aud, list) else [aud]
+    try:
+        exp_ok = float(claims.get("exp")) > datetime.now(timezone.utc).timestamp()
+    except (TypeError, ValueError):
+        exp_ok = False
+    if not (issuers and claims.get("iss") in issuers and OIDC_CLIENT_ID in auds and exp_ok):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, SSO_BAD_RESPONSE_MSG)
+
+
 async def exchange_code(code: str) -> dict:
     """인증 코드 → 토큰 → 사용자 정보. id_token 내용 위에 userinfo 를 덮는다(CRM oidc_callback 과 같은 순서).
 
-    id_token 서명은 보지 않는다 — 이 서버가 토큰 주소에서 직접 받은 것이라서(CRM 과 같음).
+    id_token 은 꼭 있어야 하고 iss · aud · exp 를 확인한다. userinfo 는 sub 가 같을 때만 덮는다(모듈 설명 참고).
     """
     if not code:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, SSO_FAIL_MSG)
     meta = await oidc_metadata()
     try:
-        async with httpx.AsyncClient(verify=False, timeout=8) as client:
+        async with _sso_client() as client:
             token_res = await client.post(
                 meta["token_endpoint"],
                 data={
@@ -155,16 +185,22 @@ async def exchange_code(code: str) -> dict:
             token_res.raise_for_status()
             token_data = token_res.json()
 
-            claims = {}
-            if token_data.get("id_token"):
-                claims.update(jwt.get_unverified_claims(token_data["id_token"]))
+            if not token_data.get("id_token"):
+                raise HTTPException(status.HTTP_401_UNAUTHORIZED, SSO_BAD_RESPONSE_MSG)
+            claims = dict(jwt.get_unverified_claims(token_data["id_token"]))
+            _check_id_token(claims, meta)
             if token_data.get("access_token") and meta.get("userinfo_endpoint"):
                 user_res = await client.get(
                     meta["userinfo_endpoint"],
                     headers={"Authorization": "Bearer " + token_data["access_token"]},
                 )
                 if user_res.status_code < 400:
-                    claims.update(user_res.json())
+                    info = user_res.json()
+                    if str(info.get("sub") or "") != str(claims.get("sub") or "") or not claims.get("sub"):
+                        raise HTTPException(status.HTTP_401_UNAUTHORIZED, SSO_BAD_RESPONSE_MSG)
+                    claims.update(info)
+    except HTTPException:
+        raise
     except httpx.HTTPStatusError:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, SSO_FAIL_MSG)
     except httpx.HTTPError:
