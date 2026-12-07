@@ -22,6 +22,7 @@ from fastapi import HTTPException
 
 from ..config import AS_UPLOAD_DIR, FFMPEG_PATH, VIDEO_MAX_BYTES, VIDEO_WORK_DIR
 from ..models import AsCasePhoto
+from . import photo as as_photo
 
 log = logging.getLogger(__name__)
 
@@ -107,6 +108,60 @@ def store_original(db, case, src: Path, orig_name: str, by: str, by_name: str,
     return row
 
 
+def parse_trim(trim_start, trim_end):
+    """폼의 구간 값(초) → (시작, 끝) 또는 None(구간 없음). 숫자가 아니거나 범위 밖이면 400."""
+    if trim_start in (None, ""):
+        return None
+    return _seconds(trim_start), _seconds(trim_end) if trim_end not in (None, "") else None
+
+
+def _seconds(v) -> float:
+    try:
+        x = float(v)
+    except (TypeError, ValueError):
+        raise HTTPException(400, "영상 구간 값을 확인해 주세요")
+    if x != x or x in (float("inf"), float("-inf")) or x < 0 or x > 86400:
+        raise HTTPException(400, "영상 구간 값을 확인해 주세요")
+    return x
+
+
+def receive_upload(db, case, file, trim, by: str, by_name: str, by_user_id: Optional[int] = None) -> AsCasePhoto:
+    """올린 파일(UploadFile) 하나를 사진 또는 영상으로 저장하고 행을 돌려준다(flush). 커밋은 부른 쪽.
+
+    사진: 시그니처 확인 → photo.save_photo. 영상: 작업 폴더로 받아(한도를 넘으면 그 자리에서 멈춘다),
+    trim(시작, 끝)이 있으면 잘라 내고(못 자르면 원본 그대로), NAS 폴더로 저장. 작업 파일은 늘 지운다.
+    (routers/portal.py upload_photo 와 같은 흐름 — portal 은 아직 자기 것을 쓴다)
+    """
+    head = file.file.read(16)
+    file.file.seek(0)
+    if as_photo.sniff_image(head):
+        data = file.file.read(as_photo.MAX_BYTES + 1)
+        return as_photo.save_photo(db, case, data, file.filename or "", by, by_name, by_user_id=by_user_id)
+    kind = sniff_video(head)
+    if not kind:
+        raise HTTPException(400, NOT_VIDEO)
+    work = work_file()
+    cut = None
+    try:
+        total = 0
+        with open(work, "wb") as out:
+            while True:
+                chunk = file.file.read(1024 * 1024)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > VIDEO_MAX_BYTES:
+                    raise HTTPException(400, too_big_message())
+                out.write(chunk)
+        if trim is not None:
+            cut = _cut(work, trim[0], trim[1], kind[1])   # 못 자르면 None → 원본 그대로
+        return store_original(db, case, cut or work, file.filename or "", by, by_name, by_user_id=by_user_id)
+    finally:
+        for f in (work, cut):
+            if f is not None:
+                _unlink(f)
+
+
 def trim_span(start, end) -> tuple:
     """(시작 초, 길이 초). 길이는 1분을 넘지 않는다. 끝이 없거나 시작보다 앞이면 1분."""
     s = max(0.0, float(start or 0))
@@ -144,6 +199,11 @@ def trim(src: Path, start, end, ext: str):
     log.info("영상 자르기 %.1f초부터 %.1f초 · %.1fMB → %.1fMB · %.1f초 걸림", s, length,
              Path(src).stat().st_size / 1048576, out.stat().st_size / 1048576, time.monotonic() - began)
     return out
+
+
+def _cut(src, start, end, ext):
+    """receive_upload 의 인자 이름 trim 이 이 모듈의 trim() 을 가리므로 여기서 부른다."""
+    return trim(src, start, end, ext)
 
 
 def _run(cmd, timeout) -> bool:

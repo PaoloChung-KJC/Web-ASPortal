@@ -1,0 +1,339 @@
+"""CS 외근 사이트 API (/api/cs) — 외근 직원이 폰으로 CS 건을 보고 현장 기록 · 사진 · 작업 완료 보고를 올린다.
+
+설계: crm-rma docs/superpowers/specs/2026-12-07-cs-field-site-design.md 5-3 · 5-4 · 5-5.
+- 로그인은 NAS SSO(oidc/login · oidc/callback) 뿐, 나머지는 모두 get_cs_user(요청마다 '외부 CS 접속' 다시 확인).
+- 보이는 건은 cs_rules.visible_cases(구분 CS · 진행 중) 뿐. 그 밖의 번호로 오면 있는지조차 알리지 않고 404.
+- as_case 는 ORM 으로 고치지 않는다 — cs_rules 의 Core UPDATE 로 field_* 칸만(updated_at · 동시 저장 확인 그대로).
+- 고객용 규칙(case_rules.portal_view)은 쓰지 않는다. 고객 입구(portal.py)는 이 파일을 모른다.
+"""
+import hmac
+import secrets
+from datetime import date
+from typing import Optional
+from urllib.parse import quote, urlencode
+
+from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, RedirectResponse
+from sqlalchemy import or_
+from sqlalchemy.orm import Session
+
+from ..config import OIDC_CLIENT_ID, OIDC_REDIRECT_URI
+from ..database import get_db
+from ..models import AppUser, AsCase, AsCaseLog, AsCasePhoto, CommonCode, CommonCodeGroup, Company
+from ..services import photo as as_photo
+from ..services import video as as_video
+from ..services.case_rules import code_names, today_kst
+from ..services.cs_auth import (
+    NOT_READY_MSG, create_cs_token, cs_enabled, cs_user_for_username, exchange_code, get_cs_user, oidc_metadata,
+    username_from_claims,
+)
+from ..services.cs_rules import (
+    DONE_LOG_TEXT, FIELD_LOG_KINDS, STATUS_LABEL, mark_done, touch_report, visible_cases,
+)
+
+router = APIRouter(prefix="/api/cs", tags=["cs"])
+
+STATE_COOKIE = "cs_oidc_state"
+STATE_COOKIE_PATH = "/api/cs/oidc"
+STATE_BAD_MSG = "SSO 상태값이 유효하지 않습니다"
+CASE_NOT_FOUND = "진행 중인 CS 건이 아닙니다"
+LOG_NOT_FOUND = "기록을 찾을 수 없습니다"
+PHOTO_NOT_FOUND = "사진을 찾을 수 없습니다"
+NOT_MY_LOG = "내가 쓴 현장 기록만 고칠 수 있습니다"
+NOT_MY_PHOTO = "내가 올린 현장 사진만 지울 수 있습니다"
+DONE_ALREADY = "이미 작업 완료 보고를 했습니다"
+DONE_NO_UPLOAD = "작업 완료 보고 뒤에는 사진을 올릴 수 없습니다"
+DONE_NO_DELETE = "작업 완료 보고 뒤에는 사진을 지울 수 없습니다"
+LOG_KIND_GROUP = "AS_LOG_KIND"
+PHRASE_GROUP = "AS_FIELD_PHRASE"
+CONTENT_MAX = 4000
+LIST_MAX = 200
+SYMPTOM_HEAD = 60
+
+
+# ---- 공통 ----
+
+def _name(user: AppUser) -> str:
+    return (user.display_name or user.username or "")[:60]
+
+
+def _get_case(db: Session, case_id: int) -> AsCase:
+    c = visible_cases(db).filter(AsCase.id == case_id).first()
+    if not c:
+        raise HTTPException(404, CASE_NOT_FOUND)
+    return c
+
+
+def _head(text: Optional[str]) -> str:
+    return (text or "").strip().split("\n", 1)[0].strip()[:SYMPTOM_HEAD]
+
+
+def _row(c: AsCase) -> dict:
+    return {
+        "id": c.id, "as_no": c.as_no, "company_name": c.company.name if c.company else None,
+        "site_name": c.site_name, "symptom_head": _head(c.symptom), "received_date": c.received_date,
+        "status_label": STATUS_LABEL.get(c.status, c.status), "field_done_at": c.field_done_at,
+    }
+
+
+def _log_dict(l: AsCaseLog, kinds: dict, me: AppUser) -> dict:
+    return {
+        "id": l.id, "log_date": l.log_date, "source": l.source, "kind": l.kind,
+        "kind_name": kinds.get(l.kind, l.kind) if l.kind else None, "content": l.content,
+        "created_by_name": l.created_by_name,
+        # 고친 적이 있으면 '수정됨(날짜 · 이름)' — updated_by_name 은 고칠 때만 채운다
+        "updated": {"at": l.updated_at, "by_name": l.updated_by_name} if l.updated_by_name else None,
+        "mine": _is_mine_log(l, me),
+    }
+
+
+def _is_mine_log(l: AsCaseLog, me: AppUser) -> bool:
+    return l.source == "field" and l.created_by_user_id == me.id
+
+
+def _is_mine_photo(p: AsCasePhoto, me: AppUser) -> bool:
+    return p.uploaded_by == "field" and p.uploaded_by_user_id == me.id
+
+
+def _detail(db: Session, c: AsCase, me: AppUser) -> dict:
+    db.refresh(c)   # Core UPDATE 로 바꾼 field_* 를 다시 읽는다
+    kinds = code_names(db, LOG_KIND_GROUP)
+    d = _row(c)
+    d.update({f: getattr(c, f) for f in (
+        "site_address", "site_address_detail", "site_phone", "reporter_name", "reporter_phone",
+        "item_name", "part_no", "qty", "symptom", "field_done_by_name")})
+    logs = (db.query(AsCaseLog).filter(AsCaseLog.case_id == c.id)
+            .order_by(AsCaseLog.log_date, AsCaseLog.id).all())
+    photos = db.query(AsCasePhoto).filter(AsCasePhoto.case_id == c.id).order_by(AsCasePhoto.id).all()
+    d["logs"] = [_log_dict(l, kinds, me) for l in logs]
+    d["photos"] = [{"id": p.id, "uploaded_by": p.uploaded_by, "content_type": p.content_type,
+                    "uploaded_by_name": p.uploaded_by_name, "mine": _is_mine_photo(p, me)} for p in photos]
+    return d
+
+
+# ---- 입력 검증 ----
+
+def _clean_content(v) -> str:
+    if not isinstance(v, str) or not v.strip():
+        raise HTTPException(400, "내용을 입력해 주세요")
+    s = v.strip()
+    if len(s) > CONTENT_MAX:
+        raise HTTPException(400, f"내용은 {CONTENT_MAX:,}자까지 입력할 수 있습니다")
+    return s
+
+
+def _clean_kind(v) -> str:
+    if v in (None, ""):
+        return FIELD_LOG_KINDS[0]
+    if not isinstance(v, str) or v not in FIELD_LOG_KINDS:
+        raise HTTPException(400, "기록 종류를 확인해 주세요")
+    return v
+
+
+def _clean_date(v) -> str:
+    if v in (None, ""):
+        return today_kst().isoformat()
+    try:
+        if not isinstance(v, str) or len(v) != 10:
+            raise ValueError
+        return date.fromisoformat(v).isoformat()
+    except ValueError:
+        raise HTTPException(400, "날짜를 YYYY-MM-DD 형식으로 입력해 주세요")
+
+
+def _body(payload) -> dict:
+    if payload is None:
+        return {}
+    if not isinstance(payload, dict):
+        raise HTTPException(400, "입력값 형식이 올바르지 않습니다")
+    return payload
+
+
+# ---- 로그인 (NAS SSO) ----
+
+def _front(**fragment) -> RedirectResponse:
+    """화면으로 돌려보낸다. 토큰 · 오류는 # 뒤(fragment)에 — 서버 로그 · Referer 에 남지 않게(CRM _frontend_redirect 와 같은 방식)."""
+    res = RedirectResponse("/#" + urlencode(fragment, quote_via=quote), status_code=302)
+    res.delete_cookie(STATE_COOKIE, path=STATE_COOKIE_PATH)
+    return res
+
+
+@router.get("/oidc/login")
+async def oidc_login():
+    if not cs_enabled():
+        return _front(error=NOT_READY_MSG)
+    try:
+        meta = await oidc_metadata()
+    except HTTPException as e:
+        return _front(error=str(e.detail))
+    state = secrets.token_urlsafe(24)
+    params = {
+        "client_id": OIDC_CLIENT_ID,
+        "redirect_uri": OIDC_REDIRECT_URI,
+        "response_type": "code",
+        "scope": "openid profile email",
+        "state": state,
+    }
+    res = RedirectResponse(meta["authorization_endpoint"] + "?" + urlencode(params), status_code=302)
+    res.set_cookie(STATE_COOKIE, state, httponly=True, samesite="lax", max_age=600, path=STATE_COOKIE_PATH)
+    return res
+
+
+@router.get("/oidc/callback")
+async def oidc_callback(request: Request, code: str = "", state: str = "", db: Session = Depends(get_db)):
+    expected = request.cookies.get(STATE_COOKIE) or ""
+    if not (state and expected and hmac.compare_digest(state.encode(), expected.encode())):
+        return _front(error=STATE_BAD_MSG)
+    if not cs_enabled():
+        return _front(error=NOT_READY_MSG)
+    try:
+        claims = await exchange_code(code)
+        user = cs_user_for_username(db, username_from_claims(claims))
+    except HTTPException as e:
+        return _front(error=str(e.detail))
+    return _front(token=create_cs_token(user))
+
+
+# ---- 나 · 선택 목록 ----
+
+@router.get("/me")
+def me(user: AppUser = Depends(get_cs_user)):
+    return {"id": user.id, "display_name": user.display_name}
+
+
+@router.get("/options")
+def options(db: Session = Depends(get_db), user: AppUser = Depends(get_cs_user)):
+    phrases = (db.query(CommonCode.display_name).join(CommonCodeGroup, CommonCodeGroup.id == CommonCode.group_id)
+               .filter(CommonCodeGroup.group_code == PHRASE_GROUP, CommonCode.use_yn == "Y")
+               .order_by(CommonCode.sort_order, CommonCode.id).all())
+    names = code_names(db, LOG_KIND_GROUP)
+    return {"phrases": [p for (p,) in phrases],
+            "kinds": [{"code": k, "name": names.get(k, k)} for k in FIELD_LOG_KINDS]}
+
+
+# ---- 건 ----
+
+@router.get("/cases")
+def list_cases(q: str = "", db: Session = Depends(get_db), user: AppUser = Depends(get_cs_user)):
+    qry = visible_cases(db).outerjoin(Company, Company.id == AsCase.company_id)
+    q = (q or "").strip()
+    if q:
+        like = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        qry = qry.filter(or_(Company.name.ilike(like, escape="\\"), AsCase.site_name.ilike(like, escape="\\"),
+                             AsCase.as_no.ilike(like, escape="\\")))
+    rows = qry.order_by(AsCase.received_date.desc(), AsCase.id.desc()).limit(LIST_MAX).all()
+    return {"rows": [_row(c) for c in rows]}
+
+
+@router.get("/cases/{case_id}")
+def get_case(case_id: int, db: Session = Depends(get_db), user: AppUser = Depends(get_cs_user)):
+    return _detail(db, _get_case(db, case_id), user)
+
+
+# ---- 현장 기록 ----
+
+@router.post("/cases/{case_id}/logs", status_code=201)
+def add_log(case_id: int, payload: dict = Body(...), db: Session = Depends(get_db),
+            user: AppUser = Depends(get_cs_user)):
+    c = _get_case(db, case_id)
+    log = AsCaseLog(case_id=c.id, source="field", created_by_user_id=user.id, created_by_name=_name(user),
+                    content=_clean_content(payload.get("content")), kind=_clean_kind(payload.get("kind")),
+                    log_date=_clean_date(payload.get("log_date")))
+    db.add(log)
+    db.flush()
+    touch_report(db, c.id)
+    db.commit()
+    return _log_dict(log, code_names(db, LOG_KIND_GROUP), user)
+
+
+@router.put("/cases/{case_id}/logs/{log_id}")
+def edit_log(case_id: int, log_id: int, payload: dict = Body(...), db: Session = Depends(get_db),
+             user: AppUser = Depends(get_cs_user)):
+    c = _get_case(db, case_id)
+    log = db.get(AsCaseLog, log_id)
+    if not log or log.case_id != c.id:
+        raise HTTPException(404, LOG_NOT_FOUND)
+    if not _is_mine_log(log, user):
+        raise HTTPException(403, NOT_MY_LOG)
+    content = _clean_content(payload.get("content"))
+    kind = _clean_kind(payload.get("kind")) if "kind" in payload else log.kind
+    log_date = _clean_date(payload.get("log_date")) if "log_date" in payload else log.log_date
+    log.content, log.kind, log.log_date = content, kind, log_date
+    log.updated_by_name = _name(user)
+    db.flush()
+    touch_report(db, c.id)
+    db.commit()
+    db.refresh(log)
+    return _log_dict(log, code_names(db, LOG_KIND_GROUP), user)
+
+
+# ---- 사진 · 영상 ----
+
+@router.post("/cases/{case_id}/photos")
+def upload_photo(case_id: int, file: UploadFile = File(...), trim_start: Optional[str] = Form(None),
+                 trim_end: Optional[str] = Form(None), db: Session = Depends(get_db),
+                 user: AppUser = Depends(get_cs_user)):
+    # trim_start · trim_end: 1분이 넘는 영상에서 고른 구간(초). 있으면 그 구간(최대 1분)만 남긴다
+    trim = as_video.parse_trim(trim_start, trim_end)
+    c = _get_case(db, case_id)
+    if c.field_done_at is not None:
+        raise HTTPException(409, DONE_NO_UPLOAD)
+    try:
+        p = as_video.receive_upload(db, c, file, trim, "field", _name(user), user.id)
+        touch_report(db, c.id)
+        db.commit()
+    except BaseException:
+        db.rollback()
+        raise
+    return {"id": p.id, "orig_name": p.orig_name, "kind": "video" if as_video.is_video(p.content_type) else "photo"}
+
+
+@router.delete("/cases/{case_id}/photos/{pid}")
+def delete_photo(case_id: int, pid: int, db: Session = Depends(get_db), user: AppUser = Depends(get_cs_user)):
+    c = _get_case(db, case_id)
+    p = db.get(AsCasePhoto, pid)
+    if not p or p.case_id != c.id:
+        raise HTTPException(404, PHOTO_NOT_FOUND)
+    if not _is_mine_photo(p, user):
+        raise HTTPException(403, NOT_MY_PHOTO)
+    if c.field_done_at is not None:
+        raise HTTPException(409, DONE_NO_DELETE)
+    as_photo.trash_photo(p)
+    db.delete(p)
+    db.commit()
+    return {"ok": True}
+
+
+@router.get("/photos/{pid}")
+def get_photo(pid: int, db: Session = Depends(get_db), user: AppUser = Depends(get_cs_user)):
+    """보이는 건의 사진 · 영상(고객 · 직원 · 현장 모두)."""
+    p = db.get(AsCasePhoto, pid)
+    if not p or not visible_cases(db).filter(AsCase.id == p.case_id).first():
+        raise HTTPException(404, PHOTO_NOT_FOUND)
+    path = as_photo.photo_path(p)
+    if not path.is_file():
+        raise HTTPException(404, PHOTO_NOT_FOUND)
+    # 올린 사람이 정한 파일명은 머리글 · 경로에 쓰지 않는다
+    return FileResponse(path, media_type=p.content_type, headers={"X-Content-Type-Options": "nosniff"})
+
+
+# ---- 작업 완료 보고 ----
+
+@router.post("/cases/{case_id}/done")
+def report_done(case_id: int, payload: Optional[dict] = Body(None), db: Session = Depends(get_db),
+                user: AppUser = Depends(get_cs_user)):
+    c = _get_case(db, case_id)
+    note = _body(payload).get("note")
+    if note is not None and not isinstance(note, str):
+        raise HTTPException(400, "입력값 형식이 올바르지 않습니다")
+    note = (note or "").strip()
+    content = DONE_LOG_TEXT + ("\n" + note if note else "")
+    if len(content) > CONTENT_MAX:
+        raise HTTPException(400, f"내용은 {CONTENT_MAX:,}자까지 입력할 수 있습니다")
+    if not mark_done(db, c.id, _name(user)):   # 이미 보고됨(동시에 두 번 눌러도 한 번만)
+        db.rollback()
+        raise HTTPException(409, DONE_ALREADY)
+    db.add(AsCaseLog(case_id=c.id, source="field", kind="MEMO", content=content, log_date=today_kst().isoformat(),
+                     created_by_user_id=user.id, created_by_name=_name(user)))
+    db.commit()
+    return _detail(db, c, user)
