@@ -9,7 +9,7 @@ from app.database import Base
 from app.models import AsCase, AsCaseLog, AsCasePhoto, AsPortalAccount, Company
 
 EXPECTED_TABLES = {"company", "common_code_group", "common_code", "auto_number_rule", "record_revision",
-                   "as_portal_account", "as_case", "as_case_photo", "as_case_log"}
+                   "as_portal_account", "as_case", "as_case_photo", "as_case_log", "app_user"}
 
 
 class ModelsTest(unittest.TestCase):

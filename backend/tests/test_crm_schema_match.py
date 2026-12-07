@@ -15,6 +15,8 @@ DUMP = BACKEND / "tools" / "dump_columns.py"
 
 # crm-rma 와 일부러 다르게 둔 곳 (app/models.py 머리말 참고)
 COMPANY_COLUMNS = {"id", "name"}                      # company 는 두 칸만 쓴다
+APP_USER_COLUMNS = {"id", "username", "display_name", "use_yn", "deleted_yn", "cs_field_yn"}   # app_user 는 여섯 칸만
+PARTIAL_TABLES = {"company", "app_user"}              # '일부 칸만' 둔 표 — crm-rma 에만 있는 칸 검사에서 뺀다
 FK_DROPPED = {("as_case", "item_id"), ("as_case", "rma_id")}   # 외래키 선언만 뺐다 — 형식은 같아야 한다
 
 
@@ -47,13 +49,16 @@ class CrmSchemaMatchTest(unittest.TestCase):
                     problems.append(f"{table}.{name}: crm-rma 에 없는 칸")
                 elif ours != theirs:
                     problems.append(f"{table}.{name}: 여기 {ours} / crm-rma {theirs}")
-            if table != "company":
+            if table not in PARTIAL_TABLES:
                 for name in sorted(set(crm_cols) - set(cols)):
                     problems.append(f"{table}.{name}: crm-rma 에만 있는 칸 (models.py 에 더할 것)")
         self.assertEqual(problems, [])
 
     def test_company_uses_only_two_columns(self):
         self.assertEqual(set(self.ours["company"]), COMPANY_COLUMNS)
+
+    def test_app_user_uses_only_six_columns(self):
+        self.assertEqual(set(self.ours["app_user"]), APP_USER_COLUMNS)
 
 
 if __name__ == "__main__":

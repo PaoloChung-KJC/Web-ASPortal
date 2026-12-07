@@ -1,9 +1,10 @@
 """고객 A/S 사이트가 쓰는 표만. 칸 이름·형식은 crm-rma/backend/app/models 와 같아야 한다.
 
-crm-rma 와 다른 점은 셋뿐이다 (tests/test_crm_schema_match.py 가 나머지를 대조한다):
+crm-rma 와 다른 점은 넷뿐이다 (tests/test_crm_schema_match.py 가 나머지를 대조한다):
   1. company 는 id · name 두 칸만 둔다 (읽기 전용)
   2. as_case.item_id · rma_id 는 외래키 선언 없는 정수 칸 (item · rma 표를 여기서 정의하지 않는다)
-  3. 그 밖의 표는 정의하지 않는다
+  3. app_user 는 id · username · display_name · use_yn · deleted_yn · cs_field_yn 여섯 칸만 둔다 (읽기 전용 — 외근 직원 이름 · 접속 허용 확인용)
+  4. 그 밖의 표는 정의하지 않는다
 시각 칸은 모두 timezone=True (PostgreSQL 9시간 오차 방지).
 """
 from sqlalchemy import Column, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, func
@@ -16,6 +17,17 @@ class Company(Base):
     __tablename__ = "company"
     id = Column(Integer, primary_key=True)
     name = Column(String(120), nullable=False)
+
+
+class AppUser(Base):
+    """사용자 일부 칸만 (읽기 전용). cs_field_yn = 외부 CS 접속 (2026-12-07) — Y 인 사람만 CS 외근 사이트에 들어간다."""
+    __tablename__ = "app_user"
+    id = Column(Integer, primary_key=True)
+    username = Column(String(60), unique=True, nullable=False)
+    display_name = Column(String(60), nullable=False)
+    use_yn = Column(String(1), default="Y")
+    deleted_yn = Column(String(1), default="N")
+    cs_field_yn = Column(String(1), nullable=False, default="N", server_default="N")
 
 
 class CommonCodeGroup(Base):
@@ -126,6 +138,11 @@ class AsCase(Base):
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
     created_by_name = Column(String(60))
     updated_by_name = Column(String(60))
+    # ── CS 외근 사이트 현장 보고 (2026-12-07, crm-rma 가 먼저 열을 더한다) ──
+    field_report_at = Column(DateTime(timezone=True))   # 작업 완료 보고 시각
+    field_seen_at = Column(DateTime(timezone=True))     # 사무실이 확인한 시각
+    field_done_at = Column(DateTime(timezone=True))     # 현장 작업 완료 시각
+    field_done_by_name = Column(String(60))             # 완료 보고한 외근 직원
 
     company = relationship("Company")
     photos = relationship("AsCasePhoto", cascade="all, delete-orphan", order_by="AsCasePhoto.id")
@@ -143,6 +160,7 @@ class AsCasePhoto(Base):
     size = Column(Integer)
     uploaded_by = Column(String(10), nullable=False)  # customer / staff
     uploaded_by_name = Column(String(60))
+    uploaded_by_user_id = Column(Integer)  # 현장 직원이 올린 사진의 주인(app_user.id)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
 
@@ -157,6 +175,8 @@ class AsCaseLog(Base):
     content = Column(Text, nullable=False)
     issue_class = Column(String(10))
     issue_type = Column(String(20))
+    source = Column(String(10))  # 'field' = CS 외근 사이트에서 적은 기록. 비면 사무실 기록
+    created_by_user_id = Column(Integer)  # 적은 사람(app_user.id)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     created_by_name = Column(String(60))
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())

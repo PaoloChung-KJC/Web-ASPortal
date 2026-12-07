@@ -107,7 +107,8 @@ class PreflightTest(unittest.TestCase):
         self.assertEqual(len(seen), sum(len(p) for p in REQUIRED_TABLE_PRIVILEGES.values()) + len(REQUIRED_SEQUENCES))
 
     def test_required_privileges_cover_every_portal_table(self):
-        self.assertEqual(set(REQUIRED_TABLE_PRIVILEGES), set(Base.metadata.tables))
+        # app_user 는 CS 사이트 전용 표 — 고객 계정은 읽지 않는다 (CS 권한은 Task 10 의 CS 묶음)
+        self.assertEqual(set(REQUIRED_TABLE_PRIVILEGES), set(Base.metadata.tables) - {"app_user"})
         self.assertEqual(REQUIRED_TABLE_PRIVILEGES["company"], ("SELECT",))
         self.assertNotIn("DELETE", REQUIRED_TABLE_PRIVILEGES["as_case"])
 
