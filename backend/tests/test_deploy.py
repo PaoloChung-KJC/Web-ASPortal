@@ -63,7 +63,7 @@ class DeployFilesTest(unittest.TestCase):
         self.assertIn("<PORTAL_DB_PASSWORD>", body)
         # 거래처 표는 id · name 두 칸만 읽는다 (사업자번호·연락처 등은 못 읽는다)
         self.assertRegex(body, r"(?i)GRANT\s+SELECT\s*\(\s*id\s*,\s*name\s*\)\s+ON\s+company\s+TO")
-        self.assertNotRegex(body, r"(?i)GRANT\s+SELECT\s+ON\s+company")
+        self.assertNotRegex(body, r"(?i)GRANT\s+SELECT\s+ON\s+company\b")
         # 고객 사이트가 지우는 것은 사진 줄뿐이다
         self.assertEqual(re.findall(r"(?i)GRANT[^;]*\bDELETE\b[^;]*ON\s+([a-z_]+)", body), ["as_case_photo"])
 
@@ -79,6 +79,42 @@ class DeployFilesTest(unittest.TestCase):
         self.assertEqual(tables, {t: set(p) for t, p in REQUIRED_TABLE_PRIVILEGES.items()})
         seqs = set(re.findall(r"(?i)ON\s+SEQUENCE\s+([a-z_]+)\s+TO", body))
         self.assertEqual(seqs, set(REQUIRED_SEQUENCES))
+
+    @staticmethod
+    def _parse_grants(sql_text):
+        """GRANT 문을 읽어 ({표: 표 전체 권한}, {(표, 권한): 칸 묶음}) 으로 돌려준다."""
+        body = "\n".join(l for l in sql_text.splitlines() if not l.strip().startswith("--"))
+        tables, columns = {}, {}
+        for privs, table in re.findall(r"(?i)GRANT\s+([A-Z, ()a-z_]+?)\s+ON\s+(?!SEQUENCE)([a-z_]+)\s+TO", body):
+            for p in re.split(r",(?![^(]*\))", privs):
+                m = re.match(r"\s*([A-Za-z]+)\s*(?:\(([^)]*)\))?\s*$", p)
+                priv = m.group(1).upper()
+                if m.group(2):
+                    columns[(table, priv)] = tuple(c.strip() for c in m.group(2).split(","))
+                else:
+                    tables.setdefault(table, set()).add(priv)
+        return tables, columns
+
+    def test_cs_sql_grants_equal_what_cs_preflight_checks(self):
+        from app.preflight import CS_COLUMN_PRIVILEGES, CS_REQUIRED_SEQUENCES, CS_REQUIRED_TABLE_PRIVILEGES
+        sql = (DEPLOY / "db-account-cs.sql").read_text(encoding="utf-8")
+        tables, columns = self._parse_grants(sql)
+        self.assertEqual(tables, {t: set(p) for t, p in CS_REQUIRED_TABLE_PRIVILEGES.items()})
+        self.assertEqual(columns, CS_COLUMN_PRIVILEGES)
+        body = "\n".join(l for l in sql.splitlines() if not l.strip().startswith("--"))
+        self.assertEqual(set(re.findall(r"(?i)ON\s+SEQUENCE\s+([a-z_]+)\s+TO", body)), set(CS_REQUIRED_SEQUENCES))
+
+    def test_cs_sql_is_narrow_and_has_no_secret(self):
+        sql = (DEPLOY / "db-account-cs.sql").read_text(encoding="utf-8")
+        body = "\n".join(l for l in sql.splitlines() if not l.strip().startswith("--"))
+        self.assertIn("<CS_DB_USER>", body)
+        self.assertNotIn("PASSWORD", body.upper())
+        self.assertNotRegex(body, r"(?i)GRANT\s+ALL")
+        self.assertNotRegex(body, r"(?i)\b(SUPERUSER|CREATEDB|CREATEROLE)\b(?<!NO)")
+        for table in ("record_revision", "auto_number_rule", "as_portal_account"):
+            self.assertNotRegex(body, rf"(?i)\bON\s+{table}\b")
+        self.assertEqual(re.findall(r"(?i)GRANT[^;]*\bDELETE\b[^;]*ON\s+([a-z_]+)", body), ["as_case_photo"])
+        self.assertNotRegex(body, r"(?i)GRANT\s+SELECT\s+ON\s+(company|app_user)\b")
 
     def test_install_guide_puts_web_config_in_site_root_and_checks_health_first(self):
         text = (DEPLOY / "install.md").read_text(encoding="utf-8")

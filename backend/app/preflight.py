@@ -1,6 +1,6 @@
 """설치 점검 — 서버에 올린 뒤, 또 새 버전을 올릴 때마다 돌린다.
 
-    backend 폴더에서:  .venv\\Scripts\\python.exe -m app.preflight
+    backend 폴더에서:  .venv\\Scripts\\python.exe -m app.preflight        (CS 현장 사이트 계정은 끝에 --cs)
 
 네 가지(PostgreSQL 이면 권한까지 다섯 가지)를 보고 한 줄씩 [확인] / [문제] 로 찍는다. 문제가 하나라도 있으면 종료 코드 1.
 읽기만 한다 — 표를 만들거나 고치지 않고, 사진 폴더에는 시험 파일을 썼다가 바로 지운다.
@@ -33,14 +33,39 @@ REQUIRED_SEQUENCES = ("as_case_id_seq", "as_case_photo_id_seq", "as_case_log_id_
 _COLUMN_ONLY = {"company": ("id", "name")}                # 표 전체가 아니라 이 칸들에만 권한을 준다
 
 
-def missing_grants(has) -> list[str]:
-    """has(kind, name, privilege) -> bool 로 물어 빠진 권한을 모은다. kind 는 "table" 또는 "sequence"."""
+# CS 현장 사이트 전용 DB 계정에 필요한 권한 — deploy/db-account-cs.sql 과 같아야 한다 (tests/test_deploy.py 가 대조한다)
+CS_REQUIRED_TABLE_PRIVILEGES = {
+    "common_code": ("SELECT",),
+    "common_code_group": ("SELECT",),
+    "as_case": ("SELECT",),                               # 고치는 것은 아래 칸 묶음의 UPDATE 뿐
+    "as_case_log": ("SELECT", "INSERT"),
+    "as_case_photo": ("SELECT", "INSERT", "DELETE"),
+}
+# (표, 권한) → 그 칸들에만 주는 권한. 표 전체 권한이 아니다
+CS_COLUMN_PRIVILEGES = {
+    ("app_user", "SELECT"): ("id", "username", "display_name", "use_yn", "deleted_yn", "cs_field_yn"),
+    ("company", "SELECT"): ("id", "name"),
+    ("as_case", "UPDATE"): ("field_report_at", "field_done_at", "field_done_by_name"),
+    ("as_case_log", "UPDATE"): ("log_date", "kind", "content", "updated_at", "updated_by_name"),
+}
+CS_REQUIRED_SEQUENCES = ("as_case_log_id_seq", "as_case_photo_id_seq")
+
+
+def missing_grants(has, required=None, columns=None, sequences=None) -> list[str]:
+    """has(kind, name, privilege[, columns]) -> bool 로 물어 빠진 권한을 모은다. kind 는 "table" 또는 "sequence".
+
+    required · columns · sequences 를 안 주면 고객 사이트 묶음을 본다. 칸 묶음(columns)은 네 번째 인자로 칸 이름들을 넘겨 묻는다."""
+    required = REQUIRED_TABLE_PRIVILEGES if required is None else required
+    sequences = REQUIRED_SEQUENCES if sequences is None else sequences
     problems = []
-    for table, privileges in REQUIRED_TABLE_PRIVILEGES.items():
+    for table, privileges in required.items():
         for privilege in privileges:
             if not has("table", table, privilege):
                 problems.append(f"{table} 에 {privilege} 권한 없음")
-    for sequence in REQUIRED_SEQUENCES:
+    for (table, privilege), cols in (columns or {}).items():
+        if not has("table", table, privilege, cols):
+            problems.append(f"{table}({', '.join(cols)}) 에 {privilege} 권한 없음")
+    for sequence in sequences:
         if not has("sequence", sequence, "USAGE"):
             problems.append(f"시퀀스 {sequence} 사용 권한 없음")
     return problems
@@ -48,12 +73,12 @@ def missing_grants(has) -> list[str]:
 
 def _pg_has(conn):
     """PostgreSQL 에 지금 접속한 계정의 권한을 묻는 함수를 만든다."""
-    def has(kind, name, privilege):
+    def has(kind, name, privilege, columns=None):
         try:
             if kind == "sequence":
                 sql = text("SELECT has_sequence_privilege(current_user, :n, :p)")
                 return bool(conn.execute(sql, {"n": name, "p": privilege}).scalar())
-            columns = _COLUMN_ONLY.get(name)
+            columns = columns or _COLUMN_ONLY.get(name)       # CS 묶음은 칸을 직접 넘긴다
             if columns:
                 sql = text("SELECT has_column_privilege(current_user, :n, :c, :p)")
                 return all(conn.execute(sql, {"n": name, "c": c, "p": privilege}).scalar() for c in columns)
@@ -95,7 +120,7 @@ def check_upload_dir(path: Path) -> str | None:
     return None
 
 
-def run(engine=None) -> int:
+def run(engine=None, cs: bool = False) -> int:
     """점검 4가지를 찍고, 문제가 있으면 1 · 없으면 0 을 돌려준다."""
     engine = engine or default_engine
     problems = 0
@@ -129,9 +154,14 @@ def run(engine=None) -> int:
         # 표는 보여도 권한이 없으면 첫 로그인·접수에서 오류가 난다 → PostgreSQL 에서는 권한도 본다
         if engine.dialect.name == "postgresql":
             with engine.connect() as conn:
-                lacking = missing_grants(_pg_has(conn))
+                if cs:
+                    lacking = missing_grants(_pg_has(conn), CS_REQUIRED_TABLE_PRIVILEGES, CS_COLUMN_PRIVILEGES,
+                                             CS_REQUIRED_SEQUENCES)
+                else:
+                    lacking = missing_grants(_pg_has(conn))
+            sql_name = "db-account-cs.sql" if cs else "db-account.sql"
             if lacking:
-                report(False, "DB 계정 권한", "; ".join(lacking) + "  (deploy\\db-account.sql 을 다시 확인하세요)")
+                report(False, "DB 계정 권한", "; ".join(lacking) + f"  (deploy\\{sql_name} 을 다시 확인하세요)")
             else:
                 report(True, "DB 계정 권한")
 
@@ -148,4 +178,4 @@ if __name__ == "__main__":
             stream.reconfigure(encoding="utf-8")
         except Exception:
             pass
-    sys.exit(run())
+    sys.exit(run(cs="--cs" in sys.argv[1:]))      # CS 현장 사이트 계정이면 --cs

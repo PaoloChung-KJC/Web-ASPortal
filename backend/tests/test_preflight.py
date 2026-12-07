@@ -13,6 +13,7 @@ from sqlalchemy.pool import StaticPool
 from app import preflight
 from app.database import Base
 from app.preflight import (
+    CS_COLUMN_PRIVILEGES, CS_REQUIRED_SEQUENCES, CS_REQUIRED_TABLE_PRIVILEGES,
     REQUIRED_SEQUENCES, REQUIRED_TABLE_PRIVILEGES, check_upload_dir, missing_grants, missing_schema, run,
 )
 
@@ -111,6 +112,51 @@ class PreflightTest(unittest.TestCase):
         self.assertEqual(set(REQUIRED_TABLE_PRIVILEGES), set(Base.metadata.tables) - {"app_user"})
         self.assertEqual(REQUIRED_TABLE_PRIVILEGES["company"], ("SELECT",))
         self.assertNotIn("DELETE", REQUIRED_TABLE_PRIVILEGES["as_case"])
+
+    # ---- CS 현장 사이트 묶음 ----
+    CS_ARGS = dict(required=CS_REQUIRED_TABLE_PRIVILEGES, columns=CS_COLUMN_PRIVILEGES, sequences=CS_REQUIRED_SEQUENCES)
+
+    def test_cs_bundle_contents(self):
+        self.assertEqual(CS_COLUMN_PRIVILEGES, {
+            ("app_user", "SELECT"): ("id", "username", "display_name", "use_yn", "deleted_yn", "cs_field_yn"),
+            ("company", "SELECT"): ("id", "name"),
+            ("as_case", "UPDATE"): ("field_report_at", "field_done_at", "field_done_by_name"),
+            ("as_case_log", "UPDATE"): ("log_date", "kind", "content", "updated_at", "updated_by_name"),
+        })
+        self.assertEqual(CS_REQUIRED_SEQUENCES, ("as_case_log_id_seq", "as_case_photo_id_seq"))
+        # 고객 전용 표 · 수정 번호 · 채번은 CS 계정이 건드리지 않는다
+        for table in ("as_portal_account", "record_revision", "auto_number_rule"):
+            self.assertNotIn(table, CS_REQUIRED_TABLE_PRIVILEGES)
+        self.assertNotIn("INSERT", CS_REQUIRED_TABLE_PRIVILEGES["as_case"])
+        self.assertNotIn("UPDATE", CS_REQUIRED_TABLE_PRIVILEGES["as_case"])      # 칸 단위로만 준다
+
+    def test_cs_missing_grants_names_columns_and_defaults_stay_customer(self):
+        calls = []
+
+        def has(kind, name, priv, columns=None):
+            calls.append((kind, name, priv, columns))
+            return not (name == "as_case" and priv == "UPDATE")
+        problems = missing_grants(has, **self.CS_ARGS)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("as_case", problems[0])
+        self.assertIn("field_done_at", problems[0])
+        self.assertIn(("table", "app_user", "SELECT", CS_COLUMN_PRIVILEGES[("app_user", "SELECT")]), calls)
+        # 고객 점검은 기본값 그대로 (칸 묶음 없음)
+        seen = []
+        missing_grants(lambda kind, name, priv: seen.append((kind, name, priv)) or True)
+        self.assertIn(("table", "record_revision", "UPDATE"), seen)
+        self.assertEqual(len(seen), sum(len(p) for p in REQUIRED_TABLE_PRIVILEGES.values()) + len(REQUIRED_SEQUENCES))
+
+    def test_cs_run_passes_on_sqlite(self):
+        eng = memory_engine()
+        Base.metadata.create_all(eng)
+        out = io.StringIO()
+        with contextlib.ExitStack() as stack:
+            for name, value in (("AS_UPLOAD_DIR", self.tmp), ("SECRET_KEY_IS_DEFAULT", False), ("IS_SQLITE", False)):
+                stack.enter_context(patch.object(preflight, name, value))
+            stack.enter_context(contextlib.redirect_stdout(out))
+            code = run(eng, cs=True)
+        self.assertEqual(code, 0, out.getvalue())
 
     def test_grants_are_not_checked_on_sqlite(self):
         eng = memory_engine()

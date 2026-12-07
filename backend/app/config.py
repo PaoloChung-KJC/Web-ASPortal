@@ -15,6 +15,7 @@ load_dotenv(BASE_DIR / ".env")
 load_dotenv(BASE_DIR / ".env.local", override=True)
 
 APP_TITLE = "KJC A/S 고객 사이트"
+CS_APP_TITLE = "KJC CS 현장 사이트"
 
 # DATABASE_URL 을 직접 주거나, DB_HOST/DB_PORT/DB_USER/DB_PASSWORD/DB_NAME 으로 준다
 _db_url = os.getenv("DATABASE_URL", "")
@@ -70,3 +71,4 @@ TRUSTED_PROXIES = frozenset(
 
 # 화면 파일 (Web-ASPortal/frontend)
 FRONTEND_DIR = BASE_DIR.parent / "frontend"
+CS_FRONTEND_DIR = BASE_DIR.parent / "frontend-cs"      # CS 현장 사이트 화면 파일
