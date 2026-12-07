@@ -5,6 +5,7 @@
 """
 import logging
 from pathlib import Path
+from typing import Optional
 from uuid import uuid4
 
 from fastapi import HTTPException
@@ -17,7 +18,7 @@ log = logging.getLogger(__name__)
 
 MAX_BYTES = 8 * 1024 * 1024
 CUSTOMER_MAX = 10
-_LIMITS = {"customer": CUSTOMER_MAX}
+_LIMITS = {"customer": CUSTOMER_MAX, "field": 30}  # 현장(CS 외근 사이트)은 30장
 STORAGE_DOWN = "사진을 저장하지 못했습니다. 잠시 후 다시 시도해 주세요"
 
 
@@ -37,7 +38,8 @@ def sniff_image(data: bytes):
     return None
 
 
-def save_photo(db, case, data: bytes, orig_name: str, by: str, by_name: str) -> AsCasePhoto:
+def save_photo(db, case, data: bytes, orig_name: str, by: str, by_name: str,
+               by_user_id: Optional[int] = None) -> AsCasePhoto:
     """파일을 먼저 쓰고 성공하면 행을 추가한다(flush). 커밋은 호출한 쪽.
 
     사진 폴더(NAS 공유 폴더)에 쓰지 못하면 503 — 접수 건과 DB 는 건드리지 않는다.
@@ -62,7 +64,8 @@ def save_photo(db, case, data: bytes, orig_name: str, by: str, by_name: str) -> 
         log.exception("A/S 사진 저장 실패 case_id=%s", case.id)
         raise HTTPException(503, STORAGE_DOWN)
     photo = AsCasePhoto(case_id=case.id, stored_name=stored_name, orig_name=(orig_name or "")[:120],
-                        content_type=content_type, size=len(data), uploaded_by=by, uploaded_by_name=by_name)
+                        content_type=content_type, size=len(data), uploaded_by=by, uploaded_by_name=by_name,
+                        uploaded_by_user_id=by_user_id)
     db.add(photo)
     db.flush()
     return photo

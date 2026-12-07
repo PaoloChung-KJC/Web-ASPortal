@@ -95,6 +95,26 @@ class PhotoTest(unittest.TestCase):
                 save_photo(self.db, self.case, JPEG, "a.jpg", "customer", "홍길동")
         self.assertEqual((cm.exception.status_code, cm.exception.detail), (503, STORAGE_DOWN))
 
+    def test_field_limit_is_30_and_keeps_user_id(self):
+        for _ in range(30):
+            p = save_photo(self.db, self.case, JPEG, "a.jpg", "field", "현장:김기사", by_user_id=7)
+        self.assertEqual((p.uploaded_by, p.uploaded_by_user_id), ("field", 7))
+        with self.assertRaises(HTTPException) as cm:
+            save_photo(self.db, self.case, JPEG, "a.jpg", "field", "현장:김기사", by_user_id=7)
+        self.assertEqual(cm.exception.status_code, 400)
+        self.assertIn("사진은 최대 30장까지", cm.exception.detail)
+
+    def test_customer_limit_stays_10_and_counts_per_side(self):
+        for _ in range(CUSTOMER_MAX):
+            p = save_photo(self.db, self.case, JPEG, "a.jpg", "customer", "홍길동")
+        self.assertEqual(CUSTOMER_MAX, 10)
+        self.assertIsNone(p.uploaded_by_user_id)
+        with self.assertRaises(HTTPException) as cm:
+            save_photo(self.db, self.case, JPEG, "a.jpg", "customer", "홍길동")
+        self.assertIn("사진은 최대 10장까지", cm.exception.detail)
+        # 고객이 다 채워도 현장 쪽 한도는 따로 센다
+        save_photo(self.db, self.case, JPEG, "a.jpg", "field", "현장:김기사", by_user_id=7)
+
     def test_trash_moves_file_and_is_idempotent(self):
         p = save_photo(self.db, self.case, JPEG, "a.jpg", "customer", "홍길동")
         src = photo_path(p)

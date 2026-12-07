@@ -15,6 +15,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import Optional
 from uuid import uuid4
 
 from fastapi import HTTPException
@@ -25,6 +26,7 @@ from ..models import AsCasePhoto
 log = logging.getLogger(__name__)
 
 CUSTOMER_VIDEO_MAX = 3
+VIDEO_LIMITS = {"customer": CUSTOMER_VIDEO_MAX, "field": 10}  # 현장(CS 외근 사이트)은 10개
 TRIM_MAX_SEC = 60          # 영상 길이 한도 (사용자 결정 2026-11-25) — 화면 portal.jsx VIDEO_MAX_SEC 와 같게
 TRIM_TIMEOUT_SEC = 180     # 자르기(복사)는 보통 몇 초 — 이보다 길면 원본 그대로
 STORAGE_DOWN = "영상을 저장하지 못했습니다. 잠시 후 다시 시도해 주세요"
@@ -73,7 +75,8 @@ def work_file() -> Path:
     return VIDEO_WORK_DIR / f"{uuid4().hex}.part"
 
 
-def store_original(db, case, src: Path, orig_name: str, by: str, by_name: str) -> AsCasePhoto:
+def store_original(db, case, src: Path, orig_name: str, by: str, by_name: str,
+                   by_user_id: Optional[int] = None) -> AsCasePhoto:
     """작업 폴더의 원본(src)을 NAS 사진 폴더에 복사하고 행을 더한다(flush). src 는 지우지 않는다(부른 쪽이 지운다)."""
     with open(src, "rb") as f:
         head = f.read(16)
@@ -83,8 +86,9 @@ def store_original(db, case, src: Path, orig_name: str, by: str, by_name: str) -
     size = Path(src).stat().st_size
     if size > VIDEO_MAX_BYTES:
         raise HTTPException(400, too_big_message())
-    if _video_query(db, case.id, by).count() >= CUSTOMER_VIDEO_MAX:
-        raise HTTPException(400, f"영상은 최대 {CUSTOMER_VIDEO_MAX}개까지 올릴 수 있습니다")
+    limit = VIDEO_LIMITS[by]
+    if _video_query(db, case.id, by).count() >= limit:
+        raise HTTPException(400, f"영상은 최대 {limit}개까지 올릴 수 있습니다")
     content_type, ext = kind
     stored_name = f"{uuid4().hex}{ext}"
     dest = Path(AS_UPLOAD_DIR) / f"{case.id}" / stored_name
@@ -96,7 +100,8 @@ def store_original(db, case, src: Path, orig_name: str, by: str, by_name: str) -
         _unlink(dest)
         raise HTTPException(503, STORAGE_DOWN)
     row = AsCasePhoto(case_id=case.id, stored_name=stored_name, orig_name=(orig_name or "")[:120],
-                      content_type=content_type, size=size, uploaded_by=by, uploaded_by_name=by_name)
+                      content_type=content_type, size=size, uploaded_by=by, uploaded_by_name=by_name,
+                      uploaded_by_user_id=by_user_id)
     db.add(row)
     db.flush()
     return row

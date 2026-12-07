@@ -67,6 +67,24 @@ class VideoServiceTest(unittest.TestCase):
     def store(self, data=MP4, name="a.mov"):
         return video.store_original(self.db, self.case, self.upload_tmp(data), name, "customer", "고객:홍길동")
 
+    def test_field_video_limit_is_10_and_keeps_user_id(self):
+        for _ in range(10):
+            row = video.store_original(self.db, self.case, self.upload_tmp(), "a.mp4", "field", "현장:김기사", by_user_id=7)
+        self.assertEqual((row.uploaded_by, row.uploaded_by_user_id), ("field", 7))
+        with self.assertRaises(HTTPException) as cm:
+            video.store_original(self.db, self.case, self.upload_tmp(), "a.mp4", "field", "현장:김기사", by_user_id=7)
+        self.assertEqual(cm.exception.status_code, 400)
+        self.assertIn("영상은 최대 10개까지", cm.exception.detail)
+
+    def test_customer_video_limit_stays_3(self):
+        self.assertEqual(video.CUSTOMER_VIDEO_MAX, 3)
+        for _ in range(3):
+            row = self.store()
+        self.assertIsNone(row.uploaded_by_user_id)
+        with self.assertRaises(HTTPException) as cm:
+            self.store()
+        self.assertIn("영상은 최대 3개까지", cm.exception.detail)
+
     # ---- 형식 ----
     def test_sniff_video(self):
         self.assertEqual(video.sniff_video(MP4), ("video/mp4", ".mp4"))

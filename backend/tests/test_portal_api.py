@@ -591,6 +591,29 @@ class PortalApiTest(unittest.TestCase):
         self.assertEqual((d["method"], d["method_name"]), (None, None))
         self.assertEqual(self.client.get("/api/portal/cases", headers=self.h()).status_code, 200)
 
+    def test_field_photos_and_logs_never_reach_customer(self):
+        # CS 외근 사이트가 남긴 사진 · 기록은 고객 목록 · 상세 · 사진 보기 어디에도 나오지 않는다
+        cid = self.create()["id"]
+        mine = self.photo(cid).json()["id"]
+        fp = AsCasePhoto(case_id=cid, stored_name="fieldphoto.jpg", orig_name="field.jpg", content_type="image/jpeg",
+                         size=len(JPEG), uploaded_by="field", uploaded_by_name="현장:김기사", uploaded_by_user_id=7)
+        self.db.add(fp)
+        self.db.add(AsCaseLog(case_id=cid, log_date=today_kst().isoformat(), kind="VISIT", content="현장비밀기록",
+                              source="field", created_by_user_id=7, created_by_name="현장:김기사"))
+        self.db.commit()
+        (self.tmp / str(cid)).mkdir(parents=True, exist_ok=True)
+        (self.tmp / str(cid) / fp.stored_name).write_bytes(JPEG)
+        listing = self.client.get("/api/portal/cases", headers=self.h())
+        self.assertEqual(listing.json()["rows"][0]["photo_count"], 1)   # 고객 사진 한 장만
+        detail = self.client.get(f"/api/portal/cases/{cid}", headers=self.h())
+        self.assertEqual([p["id"] for p in detail.json()["photos"]], [mine])
+        self.assertNotIn("logs", detail.json())                         # 고객 응답에는 처리 기록 자체가 없다
+        for r in (listing, detail):
+            for secret in ("현장비밀기록", "field.jpg", "현장:김기사"):
+                self.assertNotIn(secret, r.text)
+        self.assertEqual(self.client.get(f"/api/portal/photos/{fp.id}", headers=self.h()).status_code, 404)
+        self.assertEqual(self.client.delete(f"/api/portal/cases/{cid}/photos/{fp.id}", headers=self.h()).status_code, 404)
+
 
 if __name__ == "__main__":
     unittest.main()
