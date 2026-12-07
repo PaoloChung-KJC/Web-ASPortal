@@ -98,7 +98,7 @@ Add-LocalGroupMember -Group "IIS_IUSRS" -Member "<CS 서비스 계정>"
 
 ### 4-2. 프로그램 폴더
 
-1. 배포 묶음의 `Web-ASPortal` 폴더를 **`C:\Webproject\Web-ASPortal-CS`** 로 복사한다(고객 사이트 폴더와 별개의 사본). 안에 `backend` · `frontend-cs` · `deploy` 가 있어야 한다.
+1. 배포 묶음 **`배포-261207-12-cs-field\Web-ASPortal\`** 의 안쪽 내용을 **`C:\Webproject\Web-ASPortal-CS`** 로 복사한다(고객 사이트 폴더와 별개의 사본). 그 폴더에는 `backend\app`(프로그램 전체) · `backend\requirements.txt` · `backend\.env.example` · `frontend-cs` · `deploy` 가 들어 있고, 복사한 뒤 `backend` · `frontend-cs` · `deploy` 가 보여야 한다. (`.venv` · `.env` 는 들어 있지 않다 — 아래에서 만든다. 이 폴더는 CS 서버용이며 NAS 에는 올리지 않는다.)
 2. **`deploy\web-cs.config` 를 `C:\Webproject\Web-ASPortal-CS\web.config` 이름으로 복사한다.**
    (이 파일이 없으면 IIS 가 프로그램을 띄우지 않고 폴더의 파일을 그대로 내준다.)
 3. 관리자 PowerShell:
@@ -208,7 +208,7 @@ Invoke-WebRequest "<OIDC_INTERNAL_DISCOVERY_URL 값>" -UseBasicParsing | Select-
 $appcmd = "$env:windir\system32\inetsrv\appcmd.exe"
 & $appcmd add apppool /name:ASPortalCS /managedRuntimeVersion:"" /startMode:AlwaysRunning
 & $appcmd set apppool ASPortalCS /processModel.idleTimeout:00:00:00 /processModel.maxProcesses:1 /recycling.periodicRestart.time:00:00:00
-& $appcmd add site /name:ASPortalCS /bindings:"http/*:80:<CS 주소>" /physicalPath:"C:\Webproject\Web-ASPortal-CS"
+& $appcmd add site /name:ASPortalCS /bindings:"http/*:80:<CS 주소>" /physicalPath:"C:\Webproject\Web-ASPortal-CS" /applicationDefaults.applicationPool:ASPortalCS
 & $appcmd set app "ASPortalCS/" /applicationPool:ASPortalCS
 ```
 
@@ -273,7 +273,8 @@ SSO 로 돌아올 때 쓰는 보안 쿠키 때문에 **https 가 되어야 로�
 5. CRM 에서 [현장 보고 확인]을 누르면 표시가 꺼지는지. 현장에서 '작업 완료 보고'를 하면 CRM 에 '완료 보고' 표시가 나는지, CRM 에서 [되돌리기] 가 되는지.
 6. CRM 에서 그 직원의 '외부 CS 접속'을 N 으로 바꾸고 저장 → 폰 화면에서 아무거나 눌렀을 때 로그인 화면으로 돌아가는지(30일 토큰이어도 다음 요청부터 끊긴다).
 7. 고객 사이트(`<고객 사이트 주소>`) 화면에 **현장 기록 · 현장 사진이 보이지 않는지.**
-8. 시험으로 만든 건 · 기록은 CRM 에서 정리한다. 시험이 끝나면 '외부 CS 접속'을 실제 외근 직원에게만 Y 로 준다.
+8. **1분이 넘는 영상**을 한 건 올려 본다 — 영상을 고르면 **'잘라 올리기' 창**이 뜨는지, 구간을 골라 올리면 **잘린 부분만** 올라가고 CRM 상세에서 재생되는지.
+9. 시험으로 만든 건 · 기록은 CRM 에서 정리한다. 시험이 끝나면 '외부 CS 접속'을 실제 외근 직원에게만 Y 로 준다.
 
 ### 영상 1분 자르기 (ffmpeg)
 현장에서 올리는 영상도 고객 사이트와 같은 방식으로 1분까지 다룬다(1분이 넘으면 화면에서 구간을 골라 서버가 ffmpeg 로 잘라 저장, ffmpeg 가 없으면 원본 전체 저장).
@@ -300,10 +301,12 @@ CRM 쪽 변경(새 칸)은 더하기뿐이라 되돌릴 필요가 없다(되돌�
 - 기록: `C:\Webproject\Web-ASPortal-CS\logs\cs-portal*.log` (오래된 것은 가끔 지운다)
 - 다시 시작: IIS 관리자 > 응용 프로그램 풀 > ASPortalCS > 재생
 - 새 버전 올리기:
-  1. 묶음의 `backend\app` · `frontend-cs` · `backend\requirements.txt` 를 덮어쓴다 (`backend\.env` · `.venv` · `logs` · `work` · `web.config` 는 그대로)
+  0. **올리는 순서 주의** — 이 버전부터 Web-ASPortal(고객 · CS 사이트)은 CRM 묶음 261207-12 를 NAS 에 반영한 뒤에만 올린다 — 올리기 전 `python -m app.preflight` 로 칸이 다 있는지 확인.
+  1. 묶음 `배포-261207-12-cs-field\Web-ASPortal\` 의 `backend\app` · `frontend-cs` · `deploy` · `backend\requirements.txt` 를 덮어쓴다 (`backend\.env` · `.venv` · `logs` · `work` · `web.config` 는 그대로. `deploy\web-cs.config` 가 바뀌었으면 `web.config` 로 다시 복사)
   2. `.\.venv\Scripts\python.exe -m pip install -r requirements.txt`
-  3. 앱 풀 재생
-  4. `python -m app.preflight --cs` (6절) → 모두 `[확인]`
+  3. **앱 풀을 재생하기 전에** `.\.venv\Scripts\python.exe -m app.preflight --cs` (6절) → 모두 `[확인]` (CRM 묶음이 NAS 에 반영돼 있어야 통과한다)
+  4. 앱 풀 재생
+  5. 화면을 열어 확인
 - NAS 가 다시 켜지면 프로그램은 다음 요청에서 DB 에 스스로 다시 붙는다.
 - 직원이 퇴사하거나 옮기면 CRM 에서 '외부 CS 접속'을 N 으로 바꾸면 된다(계정 삭제는 CRM 쪽 규칙을 따른다).
 - SSO 클라이언트 비밀을 바꿨다면 `.env` 의 `OIDC_CLIENT_SECRET` 도 바꾸고 앱 풀 재생.

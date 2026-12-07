@@ -268,6 +268,7 @@ DB 구조는 어느 단계에서도 바뀌지 않는다. 새 서버로 받은 �
 - 기록: `C:\Webproject\Web-ASPortal\logs\portal_*.log` (오래된 것은 가끔 지운다)
 - 다시 시작: IIS 관리자 > 응용 프로그램 풀 > ASPortal > 재생
 - 새 버전 올리기:
+  0. **올리는 순서 주의** — 이 버전부터 Web-ASPortal(고객 · CS 사이트)은 CRM 묶음 261207-12 를 NAS 에 반영한 뒤에만 올린다 — 올리기 전 `python -m app.preflight` 로 칸이 다 있는지 확인(고객 사이트도 이 코드는 새 칸을 읽으므로 칸이 없으면 모든 A/S 조회가 실패한다).
   1. 묶음의 `backend\app` · `frontend` · `backend\requirements.txt` 를 덮어쓴다 (`backend\.env` · `.venv` · `logs` 는 그대로)
   2. `.\.venv\Scripts\python.exe -m pip install -r requirements.txt`
   3. 앱 풀 재생
