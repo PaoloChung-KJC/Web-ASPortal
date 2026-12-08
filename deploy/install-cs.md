@@ -385,6 +385,7 @@ CRM 쪽 변경(새 칸)은 더하기뿐이라 되돌릴 필요가 없다(되돌�
 - 다시 시작: IIS 관리자 > 응용 프로그램 풀 > ASPortalCS > 재생
 - 새 버전 올리기:
   0. **올리는 순서 주의** — 이 버전부터 Web-ASPortal(고객 · CS 사이트)은 CRM 묶음 261207-12 를 NAS 에 반영한 뒤에만 올린다 — 올리기 전 `python -m app.preflight` 로 칸이 다 있는지 확인.
+     **261208-01(현장 화면 이력 한 줄기)부터는 CRM 묶음 `배포-261208-01-cs-timeline` 의 crm-rma 를 먼저 NAS 에 반영**한다(사진 표에 `log_id` 칸이 더해진다 — 없으면 preflight 가 `[없음]` 으로 알려 준다).
   1. 묶음 `배포-261207-12-cs-field\Web-ASPortal\` 의 `backend\app` · `frontend-cs` · `deploy` · `backend\requirements.txt` 를 덮어쓴다 (`backend\.env` · `.venv` · `logs` · `work` · `web.config` 는 그대로. `deploy\web-cs.config` 가 바뀌었으면 `web.config` 로 다시 복사)
   2. `.\.venv\Scripts\python.exe -m pip install -r requirements.txt`
   3. **앱 풀을 재생하기 전에** `.\.venv\Scripts\python.exe -m app.preflight --cs` (6절) → 모두 `[확인]` (CRM 묶음이 NAS 에 반영돼 있어야 통과한다)
