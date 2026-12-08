@@ -857,7 +857,75 @@ function mediaSrc(p) {
   return p.uploaded_by === "customer" ? "고객" : p.uploaded_by === "field" ? "현장" : "사무실";
 }
 
-function buildTimeline(logs, photos) {
+// ---- 현장 비용 (2026-12-08) ----
+const COST_MAX = 10000000;
+const won = (n) => (Number(n) || 0).toLocaleString("ko-KR");
+const onlyDigits = (v) => String(v || "").replace(/[^0-9]/g, "").replace(/^0+(?=[0-9])/, "").slice(0, 9);
+
+// 줄 묶음 → "유류비 9,700 · 통행료 2,900 = 12,600원"
+function CostLine({ rows }) {
+  if (!rows || !rows.length) return null;
+  const total = rows.reduce((t, r) => t + (r.amount || 0), 0);
+  return (
+    <p className="log-cost">
+      {rows.map((r, i) => (
+        <span key={r.id || i}>{i > 0 && " · "}{r.kind_name || r.kind} {won(r.amount)}{r.memo ? `(${r.memo})` : ""}</span>
+      ))}
+      <b className="log-cost-total"> = {won(total)}원</b>
+    </p>
+  );
+}
+
+// 입력 칸 값 {kind: {amount:"9700", memo:"", id?, name?}} → 보낼 줄(금액 있는 것만)
+function costsToSend(rows) {
+  return Object.keys(rows).filter((k) => Number(rows[k].amount) > 0).map((k) => {
+    const r = rows[k];
+    const memo = (r.memo || "").trim();
+    const out = { kind: k, amount: Number(r.amount), memo: memo || null };
+    if (r.id) out.id = r.id;
+    return out;
+  });
+}
+const costsSum = (list) => list.reduce((t, r) => t + r.amount, 0);
+function costProblem(list) {
+  if (list.some((r) => r.amount > COST_MAX)) return `금액은 1원부터 ${won(COST_MAX)}원까지 적을 수 있습니다`;
+  return "";
+}
+
+// 항목마다 한 줄: 이름 · 금액 · 메모. 꺼진 항목(사무실이 사용 안 함으로 바꾼 것)의 내 줄은 이름 그대로 한 줄 더.
+function CostFields({ idp, costKinds, rows, setRows, disabled }) {
+  const list = costKinds.slice();
+  Object.keys(rows).forEach((k) => {
+    if (!list.some((x) => x.code === k)) list.push({ code: k, name: rows[k].name || k });
+  });
+  const setOne = (code, key, val) => setRows((all) => ({ ...all, [code]: { ...(all[code] || { amount: "", memo: "" }), [key]: val } }));
+  const total = costsSum(costsToSend(rows));
+  return (
+    <div className="cost-box">
+      <ul className="cost-rows">
+        {list.map((k) => {
+          const r = rows[k.code] || { amount: "", memo: "" };
+          return (
+            <li key={k.code} className="cost-row">
+              <label className="cost-name" htmlFor={`${idp}-${k.code}`}>{k.name}</label>
+              <div className="cost-amt">
+                <input id={`${idp}-${k.code}`} type="text" inputMode="numeric" autoComplete="off" disabled={disabled} aria-label={`${k.name} 금액(원)`}
+                  value={r.amount ? won(r.amount) : ""} placeholder="0"
+                  onChange={(e) => setOne(k.code, "amount", onlyDigits(e.target.value))} />
+                <span className="cost-unit">원</span>
+              </div>
+              <input className="cost-memo" type="text" aria-label={`${k.name} 메모`} placeholder="메모(선택)" maxLength={200}
+                disabled={disabled} value={r.memo || ""} onChange={(e) => setOne(k.code, "memo", e.target.value)} />
+            </li>
+          );
+        })}
+      </ul>
+      <p className="cost-sum">합계 <b>{won(total)}원</b></p>
+    </div>
+  );
+}
+
+function buildTimeline(logs, photos, costs) {
   const logIds = new Set(logs.map((l) => l.id));
   const byLog = {};
   const loose = {};
@@ -872,8 +940,22 @@ function buildTimeline(logs, photos) {
     loose[k].photos.push(p);
     loose[k].top = Math.max(loose[k].top, p.id);
   });
-  const entries = logs.map((l) => ({ key: `l${l.id}`, date: l.log_date || "", log: l, photos: byLog[l.id] || [], top: l.id }))
-    .concat(Object.values(loose));
+  // 비용 — 기록에 묶인 줄은 그 기록 밑에, 기록 없는(사무실이 적었거나 기록이 지워진) 줄은 날짜 · 쓴 곳별 한 항목
+  const costBy = {};
+  const looseCost = {};
+  (costs || []).forEach((r) => {
+    if (r.log_id && logIds.has(r.log_id)) {
+      (costBy[r.log_id] = costBy[r.log_id] || []).push(r);
+      return;
+    }
+    const src = r.source === "field" ? "현장" : "사무실";
+    const k = `${r.cost_date}|${src}`;
+    if (!looseCost[k]) looseCost[k] = { key: `c${r.id}`, date: r.cost_date || "", log: null, photos: [], costs: [], src, label: "비용", who: "", top: 0 };
+    looseCost[k].costs.push(r);
+    looseCost[k].top = Math.max(looseCost[k].top, r.id);
+  });
+  const entries = logs.map((l) => ({ key: `l${l.id}`, date: l.log_date || "", log: l, photos: byLog[l.id] || [], costs: costBy[l.id] || [], top: l.id }))
+    .concat(Object.values(loose), Object.values(looseCost));
   entries.sort((a, b) => {
     if (a.date !== b.date) return a.date < b.date ? 1 : -1;
     if (!!a.log !== !!b.log) return a.log ? -1 : 1;
@@ -882,8 +964,8 @@ function buildTimeline(logs, photos) {
   return entries;
 }
 
-function Timeline({ logs, photos, kinds, editingId, busy, done, onEdit, onSave, onCancel, onOpen, onRemove }) {
-  const entries = buildTimeline(logs, photos);
+function Timeline({ logs, photos, costs, kinds, costKinds, editingId, busy, done, onEdit, onSave, onCancel, onOpen, onRemove }) {
+  const entries = buildTimeline(logs, photos, costs);
   if (!entries.length) return <p className="muted small">아직 이력이 없습니다.</p>;
   return (
     <ol className="logs">
@@ -894,7 +976,7 @@ function Timeline({ logs, photos, kinds, editingId, busy, done, onEdit, onSave, 
           <li key={e.key} className={"log" + (field ? " log-field" : "")}>
             <div className="log-head">
               <span className="log-date">{e.date || "날짜 없음"}</span>
-              {l ? (l.kind_name && <span className="log-kind">{l.kind_name}</span>) : <span className="log-kind">사진 · 영상</span>}
+              {l ? (l.kind_name && <span className="log-kind">{l.kind_name}</span>) : <span className="log-kind">{e.label || "사진 · 영상"}</span>}
               <span className="log-src">{l ? (field ? "현장" : "사무실") : e.src}</span>
               {(l ? l.created_by_name : e.who) && <span className="log-who">{l ? l.created_by_name : e.who}</span>}
               {l && l.mine && editingId !== l.id && (
@@ -902,13 +984,15 @@ function Timeline({ logs, photos, kinds, editingId, busy, done, onEdit, onSave, 
               )}
             </div>
             {l && (editingId === l.id ? (
-              <LogEditForm log={l} kinds={kinds} busy={busy} onSave={(f) => onSave(l.id, f)} onCancel={onCancel} />
+              <LogEditForm log={l} kinds={kinds} costKinds={costKinds} costs={e.costs} busy={busy} onSave={(f) => onSave(l.id, f)} onCancel={onCancel} />
             ) : (
               <>
                 <p className="log-content multiline">{l.content}</p>
+                <CostLine rows={e.costs} />
                 {l.updated && <p className="log-upd">수정됨({fmtDateTime(l.updated.at)} · {l.updated.by_name})</p>}
               </>
             ))}
+            {!l && <CostLine rows={e.costs} />}
             {e.photos.length > 0 && (
               <ul className="thumbs log-media">
                 {e.photos.map((p, i) => {
@@ -929,16 +1013,28 @@ function Timeline({ logs, photos, kinds, editingId, busy, done, onEdit, onSave, 
 
 // ---- 상세: 기록 고치기 ----
 
-function LogEditForm({ log, kinds, busy, onSave, onCancel }) {
+function LogEditForm({ log, kinds, costKinds, costs, busy, onSave, onCancel }) {
   const [f, setF] = useState({ log_date: log.log_date || todayLocal(), kind: log.kind || kinds[0].code, content: log.content || "" });
+  // 그 기록의 내 비용 줄을 항목 칸에 — 사무실이 그 기록에 적은 줄은 고칠 수 없어 글로만 보인다
+  const mineRows = (costs || []).filter((r) => r.mine);
+  const others = (costs || []).filter((r) => !r.mine);
+  const [costRows, setCostRows] = useState(() => {
+    const o = {};
+    mineRows.forEach((r) => { o[r.kind] = { id: r.id, amount: String(r.amount), memo: r.memo || "", name: r.kind_name }; });
+    return o;
+  });
+  const showCosts = costKinds.length > 0 || mineRows.length > 0;
   const [error, setError] = useState("");
   const set = (k) => (e) => setF((x) => ({ ...x, [k]: e.target.value }));
   const submit = (e) => {
     e.preventDefault();
     if (!f.log_date) { setError("날짜를 넣어 주세요"); return; }
     if (!f.content.trim()) { setError("내용을 입력해 주세요"); return; }
+    const list = costsToSend(costRows);
+    const bad = costProblem(list);
+    if (bad) { setError(bad); return; }
     setError("");
-    onSave(f);
+    onSave(showCosts ? { ...f, costs: list } : f);
   };
   const idp = `le-${log.id}`;
   return (
@@ -961,6 +1057,13 @@ function LogEditForm({ log, kinds, busy, onSave, onCancel }) {
           <label htmlFor={`${idp}-content`}>내용</label>
           <textarea id={`${idp}-content`} value={f.content} onChange={set("content")} maxLength={CONTENT_MAX} rows={4} />
         </div>
+        {showCosts && (
+          <div className="field">
+            <span className="field-label">현장 비용 <span className="opt">(금액을 지우면 그 줄이 빠집니다)</span></span>
+            <CostFields idp={`${idp}-cost`} costKinds={costKinds} rows={costRows} setRows={setCostRows} disabled={busy} />
+            {others.length > 0 && <p className="field-hint">사무실이 적은 비용(여기서 고칠 수 없음): {others.map((r) => `${r.kind_name} ${won(r.amount)}원`).join(" · ")}</p>}
+          </div>
+        )}
         <div className="actions">
           <button type="submit" className="btn btn-primary">{busy ? <><Spinner /> 저장하는 중…</> : "저장"}</button>
           <button type="button" className="btn btn-secondary" onClick={onCancel}>취소</button>
@@ -995,7 +1098,7 @@ function PendingThumb({ item, onRemove, disabled }) {
   );
 }
 
-function Composer({ c, kinds, phrases, onPosted, begin, end, locked }) {
+function Composer({ c, kinds, costKinds, phrases, onPosted, begin, end, locked }) {
   const [text, setText] = useState("");
   const [kind, setKind] = useState(kinds[0].code);
   const [date, setDate] = useState(todayLocal);
@@ -1005,6 +1108,8 @@ function Composer({ c, kinds, phrases, onPosted, begin, end, locked }) {
   const [up, setUp] = useState(null);
   const [showPhrases, setShowPhrases] = useState(false);
   const [finish, setFinish] = useState(false); // 이번에 작업이 끝났음
+  const [costOpen, setCostOpen] = useState(false);
+  const [costRows, setCostRows] = useState({});
   const logIdRef = useRef(null); // 이번 보고에서 만든 기록 — 실패한 파일을 다시 올릴 때도 여기에 묶는다
   const fileRef = useRef(null);
   const textRef = useRef(null);
@@ -1020,6 +1125,8 @@ function Composer({ c, kinds, phrases, onPosted, begin, end, locked }) {
   const photoRoom = PHOTO_MAX - mine.filter((p) => !isVideoPhoto(p)).length - items.filter((x) => x.kind === "photo").length;
   const videoRoom = VIDEO_MAX - mine.filter(isVideoPhoto).length - items.filter((x) => x.kind === "video").length;
   const failed = items.filter((x) => x.state === "fail").length;
+  const costList = costsToSend(costRows);
+  const costTotal = costsSum(costList);
 
   // 화면 전체의 '하는 중'(CaseScreen begin/end)과 함께 잡는다 — 올리는 동안 지우기 · 완료 보고를 막는다
   const lock = (p) => {
@@ -1069,8 +1176,13 @@ function Composer({ c, kinds, phrases, onPosted, begin, end, locked }) {
     const content = text.trim();
     const todo = done ? [] : items.filter((x) => x.state !== "ok");
     const wantDone = !done && finish;
-    if (!content && !todo.length && !wantDone) {
-      setMsgs([{ kind: "warn", text: "올릴 글이나 사진 · 영상을 넣어 주세요" }]);
+    if (!content && !costList.length && !todo.length && !wantDone) {
+      setMsgs([{ kind: "warn", text: "올릴 글 · 비용이나 사진 · 영상을 넣어 주세요" }]);
+      return;
+    }
+    const costBad = costProblem(costList);
+    if (costBad) {
+      setMsgs([{ kind: "warn", text: costBad }]);
       return;
     }
     if (content.length > CONTENT_MAX) {
@@ -1078,18 +1190,23 @@ function Composer({ c, kinds, phrases, onPosted, begin, end, locked }) {
       return;
     }
     if (wantDone && !window.confirm("작업 완료로 보고합니다. 완료 보고 뒤에는 사진 · 영상을 더 올리거나 지울 수 없습니다(글은 계속 올릴 수 있습니다). 올릴까요?")) return;
-    if (!lock(content ? "log" : todo.length ? "upload" : "done")) return;
+    const withLog = !!content || costList.length > 0;
+    if (!lock(withLog ? "log" : todo.length ? "upload" : "done")) return;
     setMsgs([]);
     const out = [];
     let changed = false;
-    // 1) 글 → 기록 한 줄
-    if (content) {
+    // 1) 글 · 비용 → 기록 한 줄 (글 없이 비용만이면 서버가 '현장 비용' 기록을 만든다)
+    if (withLog) {
       try {
-        const r = await api(`/cases/${c.id}/logs`, { method: "POST", body: { content, kind, log_date: date || todayLocal() } });
+        const body = { content, kind, log_date: date || todayLocal() };
+        if (costList.length) body.costs = costList;
+        const r = await api(`/cases/${c.id}/logs`, { method: "POST", body });
         logIdRef.current = r && r.id ? r.id : null;
         setText("");
+        setCostRows({});
+        setCostOpen(false);
         changed = true;
-        out.push({ kind: "ok", text: "기록을 올렸습니다" });
+        out.push({ kind: "ok", text: costList.length ? (content ? `기록과 비용 ${won(costTotal)}원을 올렸습니다` : `비용 ${won(costTotal)}원을 올렸습니다`) : "기록을 올렸습니다" });
       } catch (err) {
         setMsgs([{ kind: "error", text: `기록을 올리지 못했습니다 — ${err.message}` }]);
         unlock();
@@ -1154,7 +1271,7 @@ function Composer({ c, kinds, phrases, onPosted, begin, end, locked }) {
     if (changed) onPosted(!out.some((m) => m.kind === "warn" || m.kind === "error"));
   };
 
-  const canSend = !busy && (text.trim() || (!done && (items.length || finish)));
+  const canSend = !busy && (text.trim() || costList.length || (!done && (items.length || finish)));
   return (
     <div className="card composer" id="report">
       <h2 className="section-title">현장 보고</h2>
@@ -1202,6 +1319,21 @@ function Composer({ c, kinds, phrases, onPosted, begin, end, locked }) {
         </div>
       )}
 
+      {costKinds.length > 0 && (
+        <div className="field cost-field">
+          <button type="button" className="btn btn-secondary btn-block cost-toggle" aria-expanded={costOpen} disabled={busy}
+            onClick={() => setCostOpen((x) => !x)}>
+            {costOpen ? "－ 비용 접기" : "＋ 비용 적기"}{costTotal ? ` (${won(costTotal)}원)` : ""}
+          </button>
+          {costOpen && (
+            <>
+              <CostFields idp="r-cost" costKinds={costKinds} rows={costRows} setRows={setCostRows} disabled={busy} />
+              <p className="field-hint">유류비 · 통행료 같은 현장 비용을 적으면 이 보고에 묶여 사무실에서 건별로 합계를 봅니다. 이미 올린 보고에 비용을 더하려면 아래 이력에서 [고치기]를 누르세요.</p>
+            </>
+          )}
+        </div>
+      )}
+
       {done ? (
         <p className="done-line" role="status">
           현장 완료 보고됨({fmtDateTime(c.field_done_at)}{c.field_done_by_name ? ` · ${c.field_done_by_name}` : ""})
@@ -1220,7 +1352,7 @@ function Composer({ c, kinds, phrases, onPosted, begin, end, locked }) {
           : phase === "done" ? <><Spinner /> 완료 보고하는 중…</>
           : phase === "prepare" ? <><Spinner /> 준비하는 중…</>
           : !done && failed && !text.trim() && failed === items.length ? `실패한 것 다시 올리기 (${failed})`
-          : `보고 올리기${!done && items.length ? ` (사진 · 영상 ${items.length}개)` : ""}${!done && finish ? " · 작업 완료" : ""}`}
+          : `보고 올리기${!done && items.length ? ` (사진 · 영상 ${items.length}개)` : ""}${costTotal ? ` · 비용 ${won(costTotal)}원` : ""}${!done && finish ? " · 작업 완료" : ""}`}
       </button>
       {showPhrases && <PhraseSheet phrases={phrases} selected={pickedPhrases} onDone={onPhrases} onClose={closePhrases} />}
     </div>
@@ -1229,7 +1361,7 @@ function Composer({ c, kinds, phrases, onPosted, begin, end, locked }) {
 
 // ---- 상세 ----
 
-function CaseScreen({ id, kinds, phrases }) {
+function CaseScreen({ id, kinds, costKinds, phrases }) {
   const [c, setC] = useState(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
@@ -1289,7 +1421,9 @@ function CaseScreen({ id, kinds, phrases }) {
   const saveLog = async (logId, f) => {
     if (!begin("log")) return;
     try {
-      await api(`/cases/${id}/logs/${logId}`, { method: "PUT", body: { log_date: f.log_date, kind: f.kind, content: f.content } });
+      const body = { log_date: f.log_date, kind: f.kind, content: f.content };
+      if (f.costs) body.costs = f.costs;
+      await api(`/cases/${id}/logs/${logId}`, { method: "PUT", body });
       setEditingId(null);
       setMsgs([{ kind: "ok", text: "기록을 고쳤습니다" }]);
       await reload(true);
@@ -1326,6 +1460,7 @@ function CaseScreen({ id, kinds, phrases }) {
 
   const photos = c.photos || [];
   const logs = c.logs || [];
+  const costs = c.costs || [];
   const done = !!c.field_done_at;
   const addr = [c.site_address, c.site_address_detail].filter((x) => x && String(x).trim()).join(" ");
   const part = [c.item_name, c.part_no].filter((x) => x && String(x).trim()).join(" / ");
@@ -1373,12 +1508,12 @@ function CaseScreen({ id, kinds, phrases }) {
         </dl>
       </div>
 
-      <Composer c={c} kinds={kinds} phrases={phrases} begin={begin} end={end} locked={anyBusy && busy !== "compose"}
+      <Composer c={c} kinds={kinds} costKinds={costKinds} phrases={phrases} begin={begin} end={end} locked={anyBusy && busy !== "compose"}
         onPosted={afterPost} />
 
       <div className="card" ref={historyRef}>
-        <h2 className="section-title">이력 <span className="opt">({logs.length + photos.length ? `기록 ${logs.length}건 · 사진 · 영상 ${photos.length}개` : "없음"})</span></h2>
-        <Timeline logs={logs} photos={photos} kinds={kinds} editingId={editingId} busy={anyBusy} done={done}
+        <h2 className="section-title">이력 <span className="opt">({logs.length + photos.length + costs.length ? `기록 ${logs.length}건 · 사진 · 영상 ${photos.length}개${c.cost_total ? ` · 비용 ${won(c.cost_total)}원` : ""}` : "없음"})</span></h2>
+        <Timeline logs={logs} photos={photos} costs={costs} kinds={kinds} costKinds={costKinds} editingId={editingId} busy={anyBusy} done={done}
           onEdit={(lid) => { setMsgs([]); setEditingId(lid); }} onSave={saveLog} onCancel={() => setEditingId(null)}
           onOpen={openViewer} onRemove={removePhoto} />
       </div>
@@ -1414,7 +1549,7 @@ function Shell({ name, loggedIn, onLogout, children, mainRef }) {
 function App() {
   const [token, setToken] = useState(() => readStore(TOKEN_KEY));
   const [me, setMe] = useState(null);
-  const [opts, setOpts] = useState({ kinds: DEFAULT_KINDS, phrases: [] });
+  const [opts, setOpts] = useState({ kinds: DEFAULT_KINDS, phrases: [], costKinds: [] });
   const [boot, setBoot] = useState({ loading: false, error: "" });
   const [notice, setNotice] = useState("");
   const [loginError, setLoginError] = useState(LOGIN_ERROR);
@@ -1446,6 +1581,7 @@ function App() {
         setOpts({
           kinds: o && Array.isArray(o.kinds) && o.kinds.length ? o.kinds : DEFAULT_KINDS,
           phrases: o && Array.isArray(o.phrases) ? o.phrases : [],
+          costKinds: o && Array.isArray(o.cost_kinds) ? o.cost_kinds : [],
         });
       }).catch(() => { /* 기본값 그대로 */ });
     } catch (e) {
@@ -1490,7 +1626,7 @@ function App() {
   }
 
   const screen = route.name === "case"
-    ? <CaseScreen key={route.id} id={route.id} kinds={opts.kinds} phrases={opts.phrases} />
+    ? <CaseScreen key={route.id} id={route.id} kinds={opts.kinds} costKinds={opts.costKinds} phrases={opts.phrases} />
     : <ListScreen q={q} setQ={setQ} />;
 
   return (
