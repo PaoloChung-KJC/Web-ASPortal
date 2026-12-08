@@ -33,9 +33,13 @@ GRANT UPDATE (log_date, kind, content, updated_at, updated_by_name) ON as_case_l
 -- 사진: 올리기 · 지우기
 GRANT SELECT, INSERT, DELETE ON as_case_photo TO <CS_DB_USER>;
 
+-- 현장 비용(2026-12-08): 읽기 · 더하기 · 고치기 · 지우기 (자기 기록의 줄만 — 프로그램이 가린다)
+GRANT SELECT, INSERT, UPDATE, DELETE ON as_case_cost TO <CS_DB_USER>;
+
 -- 새 줄 번호(시퀀스)
 GRANT USAGE, SELECT ON SEQUENCE as_case_log_id_seq TO <CS_DB_USER>;
 GRANT USAGE, SELECT ON SEQUENCE as_case_photo_id_seq TO <CS_DB_USER>;
+GRANT USAGE, SELECT ON SEQUENCE as_case_cost_id_seq TO <CS_DB_USER>;
 
 -- ───────────── 되돌리기 (계정 없애기) ─────────────
 -- REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA public FROM <CS_DB_USER>;

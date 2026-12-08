@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session, contains_eager
 
 from ..config import OIDC_CLIENT_ID, OIDC_REDIRECT_URI
 from ..database import get_db
-from ..models import AppUser, AsCase, AsCaseLog, AsCasePhoto, CommonCode, CommonCodeGroup, Company
+from ..models import AppUser, AsCase, AsCaseCost, AsCaseLog, AsCasePhoto, CommonCode, CommonCodeGroup, Company
 from ..services import photo as as_photo
 from ..services import video as as_video
 from ..services.case_rules import code_names, today_kst
@@ -45,6 +45,17 @@ DONE_ALREADY = "이미 작업 완료 보고를 했습니다"
 DONE_NO_UPLOAD = "작업 완료 보고 뒤에는 사진을 올릴 수 없습니다"
 DONE_NO_DELETE = "작업 완료 보고 뒤에는 사진을 지울 수 없습니다"
 LOG_NOT_MINE_FOR_PHOTO = "같이 올릴 기록을 찾지 못했습니다"
+# 현장 비용 (2026-12-08)
+COST_GROUP = "AS_COST_KIND"
+COST_AMOUNT_MAX = 10_000_000
+COST_MEMO_MAX = 200
+COST_DEFAULT_CONTENT = "현장 비용"   # 글 없이 비용만 올릴 때 기록 내용
+COST_KIND_BAD = "비용 항목을 다시 골라 주세요"
+COST_AMOUNT_BAD = f"금액은 1원부터 {COST_AMOUNT_MAX:,}원까지 적을 수 있습니다"
+COST_DUP = "같은 비용 항목이 두 번 있습니다"
+COST_NOT_MINE = "고칠 수 없는 비용 줄입니다"
+COST_MEMO_BAD = f"비용 메모는 {COST_MEMO_MAX}자까지 적을 수 있습니다"
+FORMAT_BAD = "입력값 형식이 올바르지 않습니다"
 LOG_KIND_GROUP = "AS_LOG_KIND"
 PRODUCT_GROUP = "AS_PRODUCT_GROUP"
 PHRASE_GROUP = "AS_FIELD_PHRASE"
@@ -97,6 +108,102 @@ def _is_mine_photo(p: AsCasePhoto, me: AppUser) -> bool:
     return p.uploaded_by == "field" and p.uploaded_by_user_id == me.id
 
 
+# ---- 현장 비용 (2026-12-08) ----
+
+def _active_cost_kinds(db: Session) -> list:
+    rows = (db.query(CommonCode.code, CommonCode.display_name)
+            .join(CommonCodeGroup, CommonCodeGroup.id == CommonCode.group_id)
+            .filter(CommonCodeGroup.group_code == COST_GROUP, CommonCode.use_yn == "Y")
+            .order_by(CommonCode.sort_order, CommonCode.id).all())
+    return [{"code": c, "name": n} for c, n in rows]
+
+
+def _cost_dict(r: AsCaseCost, names: dict, my_log_ids: set, me: AppUser) -> dict:
+    return {"id": r.id, "log_id": r.log_id, "cost_date": r.cost_date, "kind": r.kind,
+            "kind_name": names.get(r.kind, r.kind), "amount": r.amount, "memo": r.memo, "source": r.source,
+            "created_by_name": r.created_by_name,
+            # 내 줄 = 내가 현장에서 적었고, 묶인 기록이 아직 있는 내 현장 기록 — 그 기록의 [고치기]로만 고친다
+            "mine": r.source == "field" and r.created_by_user_id == me.id and r.log_id in my_log_ids}
+
+
+def _my_log_costs(db: Session, log: AsCaseLog, me: AppUser) -> list:
+    return (db.query(AsCaseCost)
+            .filter(AsCaseCost.case_id == log.case_id, AsCaseCost.log_id == log.id,
+                    AsCaseCost.source == "field", AsCaseCost.created_by_user_id == me.id)
+            .order_by(AsCaseCost.id).all())
+
+
+def _clean_costs(db: Session, raw, existing: list) -> list:
+    """보낸 비용 줄을 검사해 [{id|None, kind, amount, memo}] 로. 실패는 400(아무것도 저장하지 않는다).
+    id 는 이 기록의 내 줄만. 항목은 새 줄이거나 바꿀 때만 '사용 중인 코드'를 본다. 한 기록 안에서 같은 항목은 한 번."""
+    if not isinstance(raw, list) or not all(isinstance(x, dict) for x in raw):
+        raise HTTPException(400, FORMAT_BAD)
+    by_id = {r.id: r for r in existing}
+    active = None
+    out, seen = [], set()
+    for x in raw:
+        rid = x.get("id")
+        if rid is not None:
+            if isinstance(rid, bool) or not isinstance(rid, int) or rid not in by_id:
+                raise HTTPException(400, COST_NOT_MINE)
+        kind = x.get("kind")
+        if not isinstance(kind, str) or not kind.strip():
+            raise HTTPException(400, COST_KIND_BAD)
+        kind = kind.strip()
+        if rid is None or by_id[rid].kind != kind:
+            if active is None:
+                active = {k["code"] for k in _active_cost_kinds(db)}
+            if kind not in active:
+                raise HTTPException(400, COST_KIND_BAD)
+        amount = x.get("amount")
+        if isinstance(amount, bool) or not isinstance(amount, int) or not 1 <= amount <= COST_AMOUNT_MAX:
+            raise HTTPException(400, COST_AMOUNT_BAD)
+        memo = x.get("memo")
+        if memo is not None and not isinstance(memo, str):
+            raise HTTPException(400, FORMAT_BAD)
+        memo = (memo or "").strip() or None
+        if memo and len(memo) > COST_MEMO_MAX:
+            raise HTTPException(400, COST_MEMO_BAD)
+        if kind in seen:
+            raise HTTPException(400, COST_DUP)
+        seen.add(kind)
+        out.append({"id": rid, "kind": kind, "amount": amount, "memo": memo})
+    return out
+
+
+def _apply_costs(db: Session, log: AsCaseLog, cleaned: list, existing: list, user: AppUser) -> None:
+    """그 기록의 내 비용 줄을 cleaned 로 맞춘다 — id 로 맞춰 고치고, 없던 줄은 새로, 보내지 않은 줄은 지운다.
+    금액 · 항목 · 메모가 그대로인 줄은 손대지 않아 사무실이 고친 이름이 남는다. 날짜는 늘 기록 날짜를 따른다."""
+    keep = {x["id"] for x in cleaned if x["id"] is not None}
+    for r in existing:
+        if r.id not in keep:
+            db.delete(r)
+    by_id = {r.id: r for r in existing}
+    for x in cleaned:
+        if x["id"] is None:
+            db.add(AsCaseCost(case_id=log.case_id, log_id=log.id, cost_date=log.log_date, kind=x["kind"],
+                              amount=x["amount"], memo=x["memo"], source="field", created_by_user_id=user.id,
+                              created_by_name=_name(user)))
+            continue
+        r = by_id[x["id"]]
+        if (r.kind, r.amount, r.memo) != (x["kind"], x["amount"], x["memo"]):
+            r.kind, r.amount, r.memo = x["kind"], x["amount"], x["memo"]
+            r.updated_by_name = _name(user)
+        if r.cost_date != log.log_date:
+            r.cost_date = log.log_date
+
+
+def _log_out(db: Session, log: AsCaseLog, me: AppUser) -> dict:
+    """기록 추가 · 고치기 응답 — 그 기록의 비용 줄을 같이."""
+    d = _log_dict(log, code_names(db, LOG_KIND_GROUP), me)
+    names = code_names(db, COST_GROUP)
+    rows = (db.query(AsCaseCost).filter(AsCaseCost.case_id == log.case_id, AsCaseCost.log_id == log.id)
+            .order_by(AsCaseCost.id).all())
+    mine = {log.id} if _is_mine_log(log, me) else set()
+    d["costs"] = [_cost_dict(r, names, mine, me) for r in rows]
+    return d
+
+
 def _detail(db: Session, c: AsCase, me: AppUser) -> dict:
     db.refresh(c)   # Core UPDATE 로 바꾼 field_* 를 다시 읽는다
     kinds = code_names(db, LOG_KIND_GROUP)
@@ -113,6 +220,12 @@ def _detail(db: Session, c: AsCase, me: AppUser) -> dict:
     d["photos"] = [{"id": p.id, "uploaded_by": p.uploaded_by, "content_type": p.content_type,
                     "uploaded_by_name": p.uploaded_by_name, "mine": _is_mine_photo(p, me),
                     "log_id": p.log_id, "created_at": p.created_at} for p in photos]
+    my_logs = {l.id for l in logs if _is_mine_log(l, me)}
+    cost_names = code_names(db, COST_GROUP)
+    costs = (db.query(AsCaseCost).filter(AsCaseCost.case_id == c.id)
+             .order_by(AsCaseCost.cost_date, AsCaseCost.id).all())
+    d["costs"] = [_cost_dict(r, cost_names, my_logs, me) for r in costs]
+    d["cost_total"] = sum(r.amount or 0 for r in costs)
     return d
 
 
@@ -216,7 +329,8 @@ def options(db: Session = Depends(get_db), user: AppUser = Depends(get_cs_user))
                .order_by(CommonCode.sort_order, CommonCode.id).all())
     names = code_names(db, LOG_KIND_GROUP)
     return {"phrases": [p for (p,) in phrases],
-            "kinds": [{"code": k, "name": names.get(k, k)} for k in FIELD_LOG_KINDS]}
+            "kinds": [{"code": k, "name": names.get(k, k)} for k in FIELD_LOG_KINDS],
+            "cost_kinds": _active_cost_kinds(db)}
 
 
 # ---- 건 ----
@@ -246,14 +360,19 @@ def add_log(case_id: int, payload: Any = Body(None), db: Session = Depends(get_d
             user: AppUser = Depends(get_cs_user)):
     c = _get_case(db, case_id)
     payload = _body(payload)
+    costs = _clean_costs(db, payload.get("costs"), []) if payload.get("costs") is not None else []
+    content = payload.get("content")
+    if costs and (content is None or (isinstance(content, str) and not content.strip())):
+        content = COST_DEFAULT_CONTENT   # 글 없이 비용만 — 비용을 보고 단위로 묶기 위해 기록 하나를 만든다
     log = AsCaseLog(case_id=c.id, source="field", created_by_user_id=user.id, created_by_name=_name(user),
-                    content=_clean_content(payload.get("content")), kind=_clean_kind(payload.get("kind")),
+                    content=_clean_content(content), kind=_clean_kind(payload.get("kind")),
                     log_date=_clean_date(payload.get("log_date")))
     db.add(log)
     db.flush()
+    _apply_costs(db, log, costs, [], user)
     touch_report(db, c.id)
     db.commit()
-    return _log_dict(log, code_names(db, LOG_KIND_GROUP), user)
+    return _log_out(db, log, user)
 
 
 @router.put("/cases/{case_id}/logs/{log_id}")
@@ -269,13 +388,22 @@ def edit_log(case_id: int, log_id: int, payload: Any = Body(None), db: Session =
     content = _clean_content(payload.get("content"))
     kind = _clean_kind(payload.get("kind")) if "kind" in payload else log.kind
     log_date = _clean_date(payload.get("log_date")) if "log_date" in payload else log.log_date
+    # 비용은 'costs' 키가 있을 때만 바꾼다. 검사를 먼저 끝내고 나서 고친다(실패하면 아무것도 안 바뀜)
+    existing = _my_log_costs(db, log, user)
+    costs = _clean_costs(db, payload.get("costs"), existing) if "costs" in payload else None
     log.content, log.kind, log.log_date = content, kind, log_date
     log.updated_by_name = _name(user)
+    if costs is not None:
+        _apply_costs(db, log, costs, existing, user)
+    else:
+        for r in existing:   # 비용은 그대로 — 날짜만 기록을 따라간다
+            if r.cost_date != log.log_date:
+                r.cost_date = log.log_date
     db.flush()
     touch_report(db, c.id)
     db.commit()
     db.refresh(log)
-    return _log_dict(log, code_names(db, LOG_KIND_GROUP), user)
+    return _log_out(db, log, user)
 
 
 # ---- 사진 · 영상 ----

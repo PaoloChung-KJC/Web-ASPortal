@@ -108,8 +108,8 @@ class PreflightTest(unittest.TestCase):
         self.assertEqual(len(seen), sum(len(p) for p in REQUIRED_TABLE_PRIVILEGES.values()) + len(REQUIRED_SEQUENCES))
 
     def test_required_privileges_cover_every_portal_table(self):
-        # app_user 는 CS 사이트 전용 표 — 고객 계정은 읽지 않는다 (CS 권한은 Task 10 의 CS 묶음)
-        self.assertEqual(set(REQUIRED_TABLE_PRIVILEGES), set(Base.metadata.tables) - {"app_user"})
+        # app_user · as_case_cost(현장 비용, 2026-12-08) 는 CS 사이트 전용 표 — 고객 계정은 읽지 않는다
+        self.assertEqual(set(REQUIRED_TABLE_PRIVILEGES), set(Base.metadata.tables) - {"app_user", "as_case_cost"})
         self.assertEqual(REQUIRED_TABLE_PRIVILEGES["company"], ("SELECT",))
         self.assertNotIn("DELETE", REQUIRED_TABLE_PRIVILEGES["as_case"])
 
@@ -123,7 +123,8 @@ class PreflightTest(unittest.TestCase):
             ("as_case", "UPDATE"): ("field_report_at", "field_done_at", "field_done_by_name"),
             ("as_case_log", "UPDATE"): ("log_date", "kind", "content", "updated_at", "updated_by_name"),
         })
-        self.assertEqual(CS_REQUIRED_SEQUENCES, ("as_case_log_id_seq", "as_case_photo_id_seq"))
+        self.assertEqual(CS_REQUIRED_SEQUENCES, ("as_case_log_id_seq", "as_case_photo_id_seq", "as_case_cost_id_seq"))
+        self.assertEqual(CS_REQUIRED_TABLE_PRIVILEGES["as_case_cost"], ("SELECT", "INSERT", "UPDATE", "DELETE"))
         # 고객 전용 표 · 수정 번호 · 채번은 CS 계정이 건드리지 않는다
         for table in ("as_portal_account", "record_revision", "auto_number_rule"):
             self.assertNotIn(table, CS_REQUIRED_TABLE_PRIVILEGES)

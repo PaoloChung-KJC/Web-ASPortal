@@ -124,7 +124,7 @@ class DeployFilesTest(unittest.TestCase):
         self.assertNotRegex(body, r"(?i)\b(SUPERUSER|CREATEDB|CREATEROLE)\b(?<!NO)")
         for table in ("record_revision", "auto_number_rule", "as_portal_account"):
             self.assertNotRegex(body, rf"(?i)\bON\s+{table}\b")
-        self.assertEqual(re.findall(r"(?i)GRANT[^;]*\bDELETE\b[^;]*ON\s+([a-z_]+)", body), ["as_case_photo"])
+        self.assertEqual(re.findall(r"(?i)GRANT[^;]*\bDELETE\b[^;]*ON\s+([a-z_]+)", body), ["as_case_photo", "as_case_cost"])
         self.assertNotRegex(body, r"(?i)GRANT\s+SELECT\s+ON\s+(company|app_user)\b")
 
     def test_install_guide_puts_web_config_in_site_root_and_checks_health_first(self):

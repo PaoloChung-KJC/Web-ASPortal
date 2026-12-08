@@ -9,7 +9,8 @@ from app.database import Base
 from app.models import AsCase, AsCaseLog, AsCasePhoto, AsPortalAccount, Company
 
 EXPECTED_TABLES = {"company", "common_code_group", "common_code", "auto_number_rule", "record_revision",
-                   "as_portal_account", "as_case", "as_case_photo", "as_case_log", "app_user"}
+                   "as_portal_account", "as_case", "as_case_photo", "as_case_log", "app_user",
+                   "as_case_cost"}   # as_case_cost = 현장 비용(2026-12-08) — CS 사이트만 쓴다
 
 
 class ModelsTest(unittest.TestCase):

@@ -318,6 +318,19 @@ class PortalApiTest(unittest.TestCase):
             self.assertNotIn("비밀기록XYZ", body.text)
             self.assertNotIn('"logs"', body.text)
 
+    def test_portal_detail_has_no_costs(self):
+        """현장 비용(2026-12-08)은 고객에게 보이지 않는다."""
+        from app.models import AsCaseCost
+        cid = self.create()["id"]
+        self.db.add(AsCaseCost(case_id=cid, cost_date="2026-12-08", kind="FUEL", amount=97531, memo="비밀비용XYZ",
+                               created_by_name="직원1"))
+        self.db.commit()
+        for url in (f"/api/portal/cases/{cid}", "/api/portal/cases"):
+            body = self.client.get(url, headers=self.h())
+            self.assertEqual(body.status_code, 200, url)
+            for word in ("비밀비용XYZ", "97531", '"costs"', "cost_total"):
+                self.assertNotIn(word, body.text, url)
+
     def _confirm_during_lock(self):
         """수정 번호 잠금을 잡는 사이 직원이 확인(open)해 커밋한 상황을 흉내 낸다."""
         real = portal_mod._bump_case_rev

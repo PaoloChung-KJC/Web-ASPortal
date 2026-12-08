@@ -165,6 +165,26 @@ class AsCasePhoto(Base):
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
 
+class AsCaseCost(Base):
+    """현장 비용(2026-12-08) — 한 줄 = 한 항목 한 금액(원). 표 주인은 CRM(seed 가 만든다). CS 사이트는 현장 보고와 같이 적고 고친다.
+    log_id 는 FK 없음 — 기록이 지워져도 비용은 남는다. 고객 사이트는 이 표를 읽지 않는다."""
+    __tablename__ = "as_case_cost"
+
+    id = Column(Integer, primary_key=True)
+    case_id = Column(Integer, ForeignKey("as_case.id"), nullable=False, index=True)
+    log_id = Column(Integer, index=True)
+    cost_date = Column(String(10), nullable=False)
+    kind = Column(String(20), nullable=False)
+    amount = Column(Integer, nullable=False)
+    memo = Column(String(200))
+    source = Column(String(10))
+    created_by_user_id = Column(Integer)
+    created_by_name = Column(String(60))
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+    updated_by_name = Column(String(60))
+
+
 class AsCaseLog(Base):
     """처리 기록. 고객에게는 내보내지 않는다 (고객 사이트는 취소할 때 한 줄을 더하기만 한다)."""
     __tablename__ = "as_case_log"

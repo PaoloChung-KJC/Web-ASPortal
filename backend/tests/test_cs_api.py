@@ -18,7 +18,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.database import Base, get_db
-from app.models import AppUser, AsCase, AsCaseLog, AsCasePhoto, CommonCode, CommonCodeGroup, Company
+from app.models import AppUser, AsCase, AsCaseCost, AsCaseLog, AsCasePhoto, CommonCode, CommonCodeGroup, Company
 from app.routers import cs as cs_mod
 from app.routers.cs import router
 from app.services import photo as photo_mod
@@ -42,6 +42,8 @@ class CsApiTest(unittest.TestCase):
             "AS_LOG_KIND": [("VISIT", "방문"), ("IN", "입수"), ("PICKUP", "회수"), ("MEMO", "메모"), ("CANCEL", "고객 취소")],
             "AS_PRODUCT_GROUP": [("T10", "T10형")],
             "AS_FIELD_PHRASE": [("F02", "증상 재현 안 됨", 1, "Y"), ("F01", "증상 확인함", 0, "Y"), ("F03", "안 쓰는 문구", 2, "N")],
+            "AS_COST_KIND": [("FUEL", "유류비"), ("TOLL", "통행료"), ("MEAL", "식대"), ("KTX", "KTX"), ("TAXI", "택시비"),
+                             ("PARKING", "주차비"), ("RENT", "렌트비"), ("LODGING", "숙박비")],
         }
         for gc, rows in codes.items():
             grp = CommonCodeGroup(group_code=gc, group_name=gc)
@@ -406,6 +408,139 @@ class CsApiTest(unittest.TestCase):
                          DONE_LOG_TEXT)
 
     # ---- SSO 로그인 ----
+    # ---- 현장 비용 (2026-12-08) ----
+    def costs_of(self, cid, tok=None):
+        return self.client.get(f"/api/cs/cases/{cid}", headers=self.h(tok)).json()
+
+    def test_options_cost_kinds(self):
+        j = self.client.get("/api/cs/options", headers=self.h()).json()
+        self.assertEqual([k["code"] for k in j["cost_kinds"]],
+                         ["FUEL", "TOLL", "MEAL", "KTX", "TAXI", "PARKING", "RENT", "LODGING"])
+        self.assertEqual(j["cost_kinds"][0], {"code": "FUEL", "name": "유류비"})
+
+    def test_log_with_costs(self):
+        cid = self.case()
+        r = self.add_log(cid, log_date="2026-12-07", costs=[{"kind": "FUEL", "amount": 9700},
+                                                             {"kind": "MEAL", "amount": 21000, "memo": "2인"}])
+        self.assertEqual(r.status_code, 201, r.text)
+        lid = r.json()["id"]
+        self.assertEqual([(c["kind"], c["amount"]) for c in r.json()["costs"]], [("FUEL", 9700), ("MEAL", 21000)])
+        d = self.costs_of(cid)
+        self.assertEqual(d["cost_total"], 30700)
+        self.assertEqual([(c["kind_name"], c["amount"], c["memo"], c["log_id"], c["cost_date"], c["source"], c["mine"],
+                           c["created_by_name"]) for c in d["costs"]],
+                         [("유류비", 9700, None, lid, "2026-12-07", "field", True, "김기사"),
+                          ("식대", 21000, "2인", lid, "2026-12-07", "field", True, "김기사")])
+        self.assert_untouched(cid)
+        self.assertIsNotNone(self.row(cid).field_report_at)
+
+    def test_cost_only_log_gets_default_content(self):
+        cid = self.case()
+        r = self.client.post(f"/api/cs/cases/{cid}/logs", json={"costs": [{"kind": "TOLL", "amount": 2900}]}, headers=self.h())
+        self.assertEqual(r.status_code, 201, r.text)
+        self.assertEqual(r.json()["content"], "현장 비용")
+        # 글도 비용도 없으면 지금처럼 400
+        r = self.client.post(f"/api/cs/cases/{cid}/logs", json={"content": "", "costs": []}, headers=self.h())
+        self.assertEqual(r.status_code, 400)
+
+    def test_edit_log_costs_by_id(self):
+        cid = self.case()
+        lid = self.add_log(cid, costs=[{"kind": "FUEL", "amount": 9700}, {"kind": "TOLL", "amount": 2900},
+                                       {"kind": "MEAL", "amount": 21000}]).json()["id"]
+        rows = {c["kind"]: c["id"] for c in self.costs_of(cid)["costs"]}
+        fuel = self.db.get(AsCaseCost, rows["FUEL"])
+        fuel.updated_by_name = "사무실"   # 사무실이 CRM 에서 고쳐 둔 줄
+        self.db.commit()
+        body = {"content": "현장 방문함", "log_date": "2026-12-06",
+                "costs": [{"id": rows["FUEL"], "kind": "FUEL", "amount": 9700},       # 그대로
+                          {"id": rows["TOLL"], "kind": "TOLL", "amount": 3100},       # 금액 바꿈
+                          {"kind": "PARKING", "amount": 2000}]}                        # 새로 · MEAL 은 뺌
+        r = self.client.put(f"/api/cs/cases/{cid}/logs/{lid}", json=body, headers=self.h())
+        self.assertEqual(r.status_code, 200, r.text)
+        self.db.expire_all()
+        got = {c.kind: c for c in self.db.query(AsCaseCost).filter_by(case_id=cid)}
+        self.assertEqual(sorted(got), ["FUEL", "PARKING", "TOLL"])
+        self.assertEqual(got["FUEL"].updated_by_name, "사무실")
+        self.assertEqual((got["TOLL"].amount, got["TOLL"].updated_by_name), (3100, "김기사"))
+        self.assertEqual({c.cost_date for c in got.values()}, {"2026-12-06"})   # 기록 날짜를 따라간다
+        self.assertEqual(got["PARKING"].log_id, lid)
+
+    def test_edit_log_without_costs_key_keeps_costs(self):
+        cid = self.case()
+        lid = self.add_log(cid, costs=[{"kind": "FUEL", "amount": 9700}]).json()["id"]
+        r = self.client.put(f"/api/cs/cases/{cid}/logs/{lid}", json={"content": "글만 고침"}, headers=self.h())
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(self.costs_of(cid)["cost_total"], 9700)
+        r = self.client.put(f"/api/cs/cases/{cid}/logs/{lid}", json={"content": "비용 다 뺌", "costs": []}, headers=self.h())
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(self.costs_of(cid)["cost_total"], 0)
+
+    def test_edit_log_cost_ids_of_others_rejected(self):
+        cid = self.case()
+        mine = self.add_log(cid, costs=[{"kind": "FUEL", "amount": 9700}]).json()["id"]
+        theirs = self.add_log(cid, tok=self.tokL, costs=[{"kind": "TOLL", "amount": 2900}]).json()["id"]
+        office = AsCaseCost(case_id=cid, cost_date="2026-12-01", kind="MEAL", amount=8000, created_by_name="직원1")
+        self.db.add(office)
+        self.db.commit()
+        their_cost = [c for c in self.costs_of(cid)["costs"] if c["log_id"] == theirs][0]["id"]
+        for bad in (office.id, their_cost, 999999, "abc"):
+            r = self.client.put(f"/api/cs/cases/{cid}/logs/{mine}",
+                                json={"content": "x", "costs": [{"id": bad, "kind": "MEAL", "amount": 1}]}, headers=self.h())
+            self.assertEqual((r.status_code, r.json()["detail"]), (400, cs_mod.COST_NOT_MINE), bad)
+        self.db.expire_all()
+        self.assertEqual(self.db.get(AsCaseLog, mine).content, "현장 방문함")   # 아무것도 안 바뀜
+        self.assertEqual(self.db.get(AsCaseCost, office.id).amount, 8000)
+        d = self.costs_of(cid)
+        self.assertEqual(d["cost_total"], 9700 + 2900 + 8000)   # 합계는 건 전체(사무실 줄 포함)
+        self.assertEqual({c["kind"]: c["mine"] for c in d["costs"]}, {"FUEL": True, "TOLL": False, "MEAL": False})
+
+    def test_cost_validation(self):
+        cid = self.case()
+        g = self.db.query(CommonCodeGroup).filter_by(group_code="AS_COST_KIND").one()
+        self.db.query(CommonCode).filter_by(group_id=g.id, code="RENT").one().use_yn = "N"
+        self.db.commit()
+        for costs, msg in (([{"kind": "FUEL", "amount": 0}], cs_mod.COST_AMOUNT_BAD),
+                           ([{"kind": "FUEL", "amount": 10_000_001}], cs_mod.COST_AMOUNT_BAD),
+                           ([{"kind": "FUEL", "amount": "9700"}], cs_mod.COST_AMOUNT_BAD),
+                           ([{"kind": "FUEL", "amount": True}], cs_mod.COST_AMOUNT_BAD),
+                           ([{"kind": "NOPE", "amount": 1}], cs_mod.COST_KIND_BAD),
+                           ([{"kind": "RENT", "amount": 1}], cs_mod.COST_KIND_BAD),
+                           ([{"kind": "FUEL", "amount": 1}, {"kind": "FUEL", "amount": 2}], cs_mod.COST_DUP),
+                           ([{"kind": "FUEL", "amount": 1, "memo": "가" * 201}], cs_mod.COST_MEMO_BAD),
+                           ("FUEL", "입력값 형식이 올바르지 않습니다"), (["x"], "입력값 형식이 올바르지 않습니다")):
+            r = self.add_log(cid, costs=costs)
+            self.assertEqual((r.status_code, r.json()["detail"]), (400, msg), costs)
+        self.assertEqual(self.db.query(AsCaseLog).filter_by(case_id=cid).count(), 0)   # 기록도 안 생김
+        self.assertEqual(self.add_log(cid, costs=[{"kind": "FUEL", "amount": 10_000_000}]).status_code, 201)
+
+    def test_disabled_kind_kept_on_edit(self):
+        cid = self.case()
+        lid = self.add_log(cid, costs=[{"kind": "RENT", "amount": 50000}]).json()["id"]
+        rid = self.costs_of(cid)["costs"][0]["id"]
+        g = self.db.query(CommonCodeGroup).filter_by(group_code="AS_COST_KIND").one()
+        self.db.query(CommonCode).filter_by(group_id=g.id, code="RENT").one().use_yn = "N"
+        self.db.commit()
+        r = self.client.put(f"/api/cs/cases/{cid}/logs/{lid}",
+                            json={"content": "x", "costs": [{"id": rid, "kind": "RENT", "amount": 40000}]}, headers=self.h())
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(self.costs_of(cid)["costs"][0]["kind_name"], "렌트비")
+
+    def test_costs_after_done_allowed(self):
+        cid = self.case()
+        self.assertEqual(self.client.post(f"/api/cs/cases/{cid}/done", headers=self.h()).status_code, 200)
+        r = self.add_log(cid, content="영수증 정리", costs=[{"kind": "KTX", "amount": 59800}])
+        self.assertEqual(r.status_code, 201, r.text)
+        self.assertEqual(self.costs_of(cid)["cost_total"], 59800)
+
+    def test_cost_survives_office_log_delete(self):
+        cid = self.case()
+        lid = self.add_log(cid, costs=[{"kind": "FUEL", "amount": 9700}]).json()["id"]
+        self.db.delete(self.db.get(AsCaseLog, lid))   # 사무실이 CRM 에서 기록을 지움
+        self.db.commit()
+        d = self.costs_of(cid)
+        self.assertEqual([(c["kind"], c["mine"]) for c in d["costs"]], [("FUEL", False)])
+        self.assertEqual(d["cost_total"], 9700)
+
     def test_oidc_login_sets_state_cookie(self):
         meta = {"authorization_endpoint": "https://sso.example/auth"}
         with mock.patch.object(cs_mod, "oidc_metadata", mock.AsyncMock(return_value=meta)):

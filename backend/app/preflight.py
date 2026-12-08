@@ -40,6 +40,7 @@ CS_REQUIRED_TABLE_PRIVILEGES = {
     "as_case": ("SELECT",),                               # 고치는 것은 아래 칸 묶음의 UPDATE 뿐
     "as_case_log": ("SELECT", "INSERT"),
     "as_case_photo": ("SELECT", "INSERT", "DELETE"),
+    "as_case_cost": ("SELECT", "INSERT", "UPDATE", "DELETE"),   # 현장 비용 (2026-12-08)
 }
 # (표, 권한) → 그 칸들에만 주는 권한. 표 전체 권한이 아니다
 CS_COLUMN_PRIVILEGES = {
@@ -48,7 +49,7 @@ CS_COLUMN_PRIVILEGES = {
     ("as_case", "UPDATE"): ("field_report_at", "field_done_at", "field_done_by_name"),
     ("as_case_log", "UPDATE"): ("log_date", "kind", "content", "updated_at", "updated_by_name"),
 }
-CS_REQUIRED_SEQUENCES = ("as_case_log_id_seq", "as_case_photo_id_seq")
+CS_REQUIRED_SEQUENCES = ("as_case_log_id_seq", "as_case_photo_id_seq", "as_case_cost_id_seq")
 
 
 def missing_grants(has, required=None, columns=None, sequences=None) -> list[str]:
