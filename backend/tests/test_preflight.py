@@ -65,6 +65,20 @@ class PreflightTest(unittest.TestCase):
         self.assertIn("없습니다", check_upload_dir(missing))
         self.assertFalse(missing.exists())                             # 없는 폴더를 만들지 않는다
 
+    def test_upload_dir_login_refused_is_a_problem_not_a_crash(self):
+        # 261208: 관리자 창에서 돌리면 NAS 가 그 계정을 몰라 is_dir 이 OSError(WinError 1326) — 멈추지 말고 [문제]로 알린다
+        err = OSError(1326, "사용자 이름 또는 암호가 올바르지 않습니다")
+        with patch.object(Path, "is_dir", side_effect=err):
+            reason = check_upload_dir(self.tmp / "nas")
+        self.assertIn("들어갈 수 없습니다", reason)
+        self.assertIn("서비스 계정", reason)
+        eng = memory_engine()
+        Base.metadata.create_all(eng)
+        with patch.object(Path, "is_dir", side_effect=err):
+            code, out = self.run_quiet(eng, AS_UPLOAD_DIR=self.tmp / "nas", SECRET_KEY_IS_DEFAULT=False, IS_SQLITE=False)
+        self.assertEqual(code, 1)
+        self.assertIn("[문제] 사진 폴더", out)
+
     def test_all_ok(self):
         eng = memory_engine()
         Base.metadata.create_all(eng)

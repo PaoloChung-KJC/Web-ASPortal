@@ -112,7 +112,7 @@ CRM 이 쓰는 앱과 **따로**, CS 사이트용으로 새로 등록한다(돌�
 & "$env:windir\system32\inetsrv\appcmd.exe" list apppool ASPortal /text:processModel.password
 ```
 
-이 계정 이름을 아래 `<CS 서비스 계정>` 자리에 모두 넣는다(4-2 폴더 권한 · 5절 `.env` 권한 · 6절 `runas` · 8절 앱 풀 ID). 아래 `New-LocalUser` 와 NAS 사용자 만들기는 건너뛴다.
+이 계정 이름을 아래 `<CS 서비스 계정>` 자리에 모두 넣는다(4-2 폴더 권한 · 5절 `.env` 권한 · 6절 점검 명령 · 8절 앱 풀 ID). 아래 `New-LocalUser` 와 NAS 사용자 만들기는 건너뛴다.
 
 **나. 따로 만든다** — 한쪽이 뚫려도 다른 쪽 `.env` 가 안 보인다. 대신 NAS 에 사용자를 하나 더 만든다.
 
@@ -198,12 +198,22 @@ icacls C:\Webproject\Web-ASPortal-CS\backend\.env /inheritance:r /grant "Adminis
 
 ## 6. 점검 (전용 계정으로, **`--cs`**)
 
-전용 계정으로 PowerShell 을 연다(`runas /user:<CS 서비스 계정> powershell` — 비밀번호를 모르면 4-1 가.의 `processModel.password` 로 본다. 새로 뜬 창에서 아래를 한다):
+**전용 계정(앱 풀 계정)으로 돌린다.** 관리자 창에서 그냥 돌리면 NAS 가 그 계정을 몰라 '사진 폴더'가 `[문제]`(들어갈 수 없습니다)로 나온다 — 사이트 고장이 아니다.
 
+계정 이름 · 비밀번호(비밀번호는 화면에 나오므로 캡처 · 채팅에 남기지 않는다):
 ```powershell
-cd C:\Webproject\Web-ASPortal-CS\backend
-.\.venv\Scripts\python.exe -m app.preflight --cs
+& "$env:windir\system32\inetsrv\appcmd.exe" list apppool ASPortalCS /text:processModel.userName
+& "$env:windir\system32\inetsrv\appcmd.exe" list apppool ASPortalCS /text:processModel.password
 ```
+
+관리자 PowerShell 에서 (261208 KJC-MES 에서 되는 것을 확인한 방법 — `<CS 서비스 계정>` 자리에 위 이름, 예: `svc_asportal`):
+```powershell
+$pw = Read-Host -AsSecureString "서비스 계정 비밀번호"
+Start-Process powershell -Credential (New-Object System.Management.Automation.PSCredential("$env:COMPUTERNAME\<CS 서비스 계정>", $pw)) -WorkingDirectory C:\Webproject\Web-ASPortal-CS\backend -ArgumentList '-NoExit','-Command','.\.venv\Scripts\python.exe -m app.preflight --cs'
+```
+새 창이 그 계정으로 뜨며 점검이 저절로 돌고 결과가 남는다.
+
+> 261208 에 안 됐던 방법: `runas /user:...` 는 그 창에서 "사용자 암호를 가져올 수 없습니다"(비밀번호를 받지 못함). `Get-Credential` 창은 `.\계정` 모양 이름에서 [확인]이 눌리지 않음. 다른 계정으로 띄운 빈 PowerShell 창은 키보드가 안 먹힘 — 그래서 명령을 `-ArgumentList` 로 붙여 띄운다.
 
 다섯 줄(SECRET_KEY · DB 접속 · 표·칸 · DB 계정 권한 · 사진 폴더)이 모두 `[확인]` 이어야 한다. 끝의 `--cs` 를 빼면 고객 사이트 계정 기준으로 본다 — **꼭 붙인다.**
 
@@ -218,7 +228,7 @@ cd C:\Webproject\Web-ASPortal-CS\backend
 | DB 접속 | `DATABASE_URL` 의 주소 · 계정 · 비밀번호 → 2절 6번의 `pg_hba.conf` · 방화벽. 괄호 안이 `UnicodeDecodeError` 면 아래 설명 |
 | 표·칸 | 적힌 표·칸 이름을 본다. **CRM 묶음(0절 1번)을 먼저 올린다** |
 | DB 계정 권한 | 위 설명 |
-| 사진 폴더 | 전용 계정으로 `dir \\<NAS 주소>\<공유 이름>\crm-rma\uploads\as` 가 되는지, NAS 쪽 사용자 · 권한(4-1절) |
+| 사진 폴더 | '들어갈 수 없습니다' 면 먼저 **전용 계정으로 돌렸는지**(위 방법) 본다. 그래도 나오면 전용 계정으로 `dir \\<NAS 주소>\<공유 이름>\crm-rma\uploads\as` 가 되는지, NAS 쪽 사용자 · 권한(4-1절) |
 
 **`DB 접속 — 접속하지 못했습니다 (UnicodeDecodeError)` 일 때:** 한글 Windows 에서 접속 실패 오류 글이 읽히지 않아 진짜 원인이 가려진 것이다.
 포트(`Test-NetConnection <NAS 주소> -Port 15432` 가 `True`)와 비밀번호(2절 4번의 확인)가 맞으면, 거의 언제나 `DATABASE_URL` 모양이 깨진 것이다(5절의 `@` 실수).

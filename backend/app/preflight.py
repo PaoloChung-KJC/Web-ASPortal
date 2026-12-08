@@ -110,7 +110,13 @@ def missing_schema(engine, metadata) -> list[str]:
 def check_upload_dir(path: Path) -> str | None:
     """사진 폴더에 쓸 수 있으면 None, 아니면 사유. 폴더가 없으면 만들지 않고 문제로 알린다."""
     path = Path(path)
-    if not path.is_dir():
+    try:
+        is_dir = path.is_dir()
+    except OSError as e:
+        # NAS 공유 폴더가 이 계정을 모를 때(관리자 창에서 돌린 경우 등 — WinError 1326) 멈추지 않고 알린다
+        return (f"사진 폴더에 들어갈 수 없습니다: {path} ({e.__class__.__name__} {getattr(e, 'winerror', None) or e.errno or ''})"
+                " — 이 창의 계정을 NAS 가 모릅니다. 서비스 계정(앱 풀 계정)으로 다시 돌려 보세요(설명서 6절)")
+    if not is_dir:
         return f"사진 폴더가 없습니다: {path}"
     probe = path / f".preflight-{uuid4().hex}.tmp"
     try:
