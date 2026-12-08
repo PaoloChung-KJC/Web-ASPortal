@@ -1150,7 +1150,8 @@ function Composer({ c, kinds, phrases, onPosted, begin, end, locked }) {
     }
     setMsgs(out);
     unlock();
-    if (changed) onPosted();
+    // 실패 · 경고가 있으면 이 자리(메시지 · 다시 올리기 단추)에 머문다 — 다 됐을 때만 이력으로 내려간다
+    if (changed) onPosted(!out.some((m) => m.kind === "warn" || m.kind === "error"));
   };
 
   const canSend = !busy && (text.trim() || (!done && (items.length || finish)));
@@ -1299,8 +1300,9 @@ function CaseScreen({ id, kinds, phrases }) {
   };
 
   // 보고를 올린 뒤: 다시 읽고 이력 맨 위(방금 올린 것)로
-  const afterPost = async () => {
+  const afterPost = async (toHistory) => {
     await reload(true);
+    if (!toHistory) return;
     // 새 이력이 화면에 그려진 뒤에 움직인다(바로 부르면 문서가 아직 짧아 덜 내려간다)
     setTimeout(() => requestAnimationFrame(() => {
       const el = historyRef.current;
