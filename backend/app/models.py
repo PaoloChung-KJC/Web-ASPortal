@@ -174,7 +174,7 @@ class AsCaseCost(Base):
     case_id = Column(Integer, ForeignKey("as_case.id"), nullable=False, index=True)
     log_id = Column(Integer, index=True)
     cost_date = Column(String(10), nullable=False)
-    kind = Column(String(20), nullable=False)
+    kind = Column(String(40), nullable=False)   # crm-rma 와 같게 — 공통코드 코드 칸 40자
     amount = Column(Integer, nullable=False)
     memo = Column(String(200))
     source = Column(String(10))

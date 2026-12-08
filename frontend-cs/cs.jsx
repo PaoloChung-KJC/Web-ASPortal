@@ -1024,6 +1024,8 @@ function LogEditForm({ log, kinds, costKinds, costs, busy, onSave, onCancel }) {
     return o;
   });
   const showCosts = costKinds.length > 0 || mineRows.length > 0;
+  // 처음 값 — 비용 칸을 손대지 않았으면 costs 를 보내지 않는다(글만 고칠 때 사무실이 고친 금액을 옛 값으로 되돌리지 않게)
+  const [initialCosts] = useState(() => JSON.stringify(costsToSend(costRows)));
   const [error, setError] = useState("");
   const set = (k) => (e) => setF((x) => ({ ...x, [k]: e.target.value }));
   const submit = (e) => {
@@ -1034,7 +1036,8 @@ function LogEditForm({ log, kinds, costKinds, costs, busy, onSave, onCancel }) {
     const bad = costProblem(list);
     if (bad) { setError(bad); return; }
     setError("");
-    onSave(showCosts ? { ...f, costs: list } : f);
+    const changed = JSON.stringify(list) !== initialCosts;
+    onSave(showCosts && changed ? { ...f, costs: list } : f);
   };
   const idp = `le-${log.id}`;
   return (
@@ -1433,6 +1436,15 @@ function CaseScreen({ id, kinds, costKinds, phrases }) {
     end();
   };
 
+  // [고치기]: 사무실이 그사이 고친 비용 · 기록을 보도록 먼저 다시 읽고 연다(옛 화면 값으로 덮어쓰지 않게)
+  const openEdit = async (lid) => {
+    if (!begin("log")) return;
+    setMsgs([]);
+    await reload(true);
+    end();
+    setEditingId(lid);
+  };
+
   // 보고를 올린 뒤: 다시 읽고 이력 맨 위(방금 올린 것)로
   const afterPost = async (toHistory) => {
     await reload(true);
@@ -1514,7 +1526,7 @@ function CaseScreen({ id, kinds, costKinds, phrases }) {
       <div className="card" ref={historyRef}>
         <h2 className="section-title">이력 <span className="opt">({logs.length + photos.length + costs.length ? `기록 ${logs.length}건 · 사진 · 영상 ${photos.length}개${c.cost_total ? ` · 비용 ${won(c.cost_total)}원` : ""}` : "없음"})</span></h2>
         <Timeline logs={logs} photos={photos} costs={costs} kinds={kinds} costKinds={costKinds} editingId={editingId} busy={anyBusy} done={done}
-          onEdit={(lid) => { setMsgs([]); setEditingId(lid); }} onSave={saveLog} onCancel={() => setEditingId(null)}
+          onEdit={openEdit} onSave={saveLog} onCancel={() => setEditingId(null)}
           onOpen={openViewer} onRemove={removePhoto} />
       </div>
 
