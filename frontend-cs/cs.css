@@ -583,3 +583,6 @@ div.thumb-video-tile { cursor: default !important; }
 .log-cost { margin-top: 6px; font-size: 14px; color: #3b4352; font-variant-numeric: tabular-nums; }
 .log-cost-total { color: var(--text); }
 .log-edit .cost-box { margin-top: 0; }
+
+/* 완료 뒤 추가 사진 (261208) */
+.thumb-cap .cap-late { color: var(--accent-strong); font-weight: 700; }

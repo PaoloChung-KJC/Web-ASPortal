@@ -8,7 +8,7 @@
 """
 import hmac
 import secrets
-from datetime import date
+from datetime import date, datetime, timezone
 from typing import Any, Optional
 from urllib.parse import quote, urlencode
 
@@ -42,8 +42,7 @@ PHOTO_NOT_FOUND = "사진을 찾을 수 없습니다"
 NOT_MY_LOG = "내가 쓴 현장 기록만 고칠 수 있습니다"
 NOT_MY_PHOTO = "내가 올린 현장 사진만 지울 수 있습니다"
 DONE_ALREADY = "이미 작업 완료 보고를 했습니다"
-DONE_NO_UPLOAD = "작업 완료 보고 뒤에는 사진을 올릴 수 없습니다"
-DONE_NO_DELETE = "작업 완료 보고 뒤에는 사진을 지울 수 없습니다"
+DONE_NO_DELETE = "작업 완료 보고 전에 올린 사진은 지울 수 없습니다"   # 261208: 완료 뒤에 올린 내 사진은 지울 수 있다
 LOG_NOT_MINE_FOR_PHOTO = "같이 올릴 기록을 찾지 못했습니다"
 # 현장 비용 (2026-12-08)
 COST_GROUP = "AS_COST_KIND"
@@ -204,6 +203,19 @@ def _log_out(db: Session, log: AsCaseLog, me: AppUser) -> dict:
     return d
 
 
+def _utc_naive(dt):
+    """시각 비교용 — PG(시간대 있음) · SQLite(없음, UTC) 를 같은 모양으로."""
+    if dt is None:
+        return None
+    return dt.astimezone(timezone.utc).replace(tzinfo=None) if dt.tzinfo else dt
+
+
+def _after_done(p: AsCasePhoto, c: AsCase) -> bool:
+    """작업 완료 보고 뒤에 올린 사진인가(261208 — 완료 뒤에도 더 올릴 수 있다)."""
+    done, at = _utc_naive(c.field_done_at), _utc_naive(p.created_at)
+    return bool(done and at and at > done)
+
+
 def _detail(db: Session, c: AsCase, me: AppUser) -> dict:
     db.refresh(c)   # Core UPDATE 로 바꾼 field_* 를 다시 읽는다
     kinds = code_names(db, LOG_KIND_GROUP)
@@ -219,7 +231,7 @@ def _detail(db: Session, c: AsCase, me: AppUser) -> dict:
     d["logs"] = [_log_dict(l, kinds, me) for l in logs]
     d["photos"] = [{"id": p.id, "uploaded_by": p.uploaded_by, "content_type": p.content_type,
                     "uploaded_by_name": p.uploaded_by_name, "mine": _is_mine_photo(p, me),
-                    "log_id": p.log_id, "created_at": p.created_at} for p in photos]
+                    "log_id": p.log_id, "created_at": p.created_at, "after_done": _after_done(p, c)} for p in photos]
     my_logs = {l.id for l in logs if _is_mine_log(l, me)}
     cost_names = code_names(db, COST_GROUP)
     costs = (db.query(AsCaseCost).filter(AsCaseCost.case_id == c.id)
@@ -429,12 +441,12 @@ def upload_photo(case_id: int, file: UploadFile = File(...), trim_start: Optiona
     # trim_start · trim_end: 1분이 넘는 영상에서 고른 구간(초). 있으면 그 구간(최대 1분)만 남긴다
     trim = as_video.parse_trim(trim_start, trim_end)
     c = _get_case(db, case_id)
-    if c.field_done_at is not None:
-        raise HTTPException(409, DONE_NO_UPLOAD)
+    # 261208: 작업 완료 보고 뒤에도 올린다 — 화면에 '완료 뒤 추가'로 보이고, 사무실에는 새 현장 보고로 알린다
     link = _photo_log_id(db, c, log_id, user)   # 파일을 받기 전에 본다
     try:
         p = as_video.receive_upload(db, c, file, trim, "field", _name(user), user.id)
         p.log_id = link
+        p.created_at = datetime.now(timezone.utc)   # 완료 시각과 같은 시계로(DB 기본값은 SQLite 에서 초 단위)
         touch_report(db, c.id)
         db.commit()
     except BaseException:
@@ -452,7 +464,7 @@ def delete_photo(case_id: int, pid: int, db: Session = Depends(get_db), user: Ap
         raise HTTPException(404, PHOTO_NOT_FOUND)
     if not _is_mine_photo(p, user):
         raise HTTPException(403, NOT_MY_PHOTO)
-    if c.field_done_at is not None:
+    if c.field_done_at is not None and not _after_done(p, c):
         raise HTTPException(409, DONE_NO_DELETE)
     as_photo.trash_photo(p)
     db.delete(p)

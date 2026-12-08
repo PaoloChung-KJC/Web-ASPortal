@@ -392,9 +392,20 @@ class CsApiTest(unittest.TestCase):
         again = self.client.post(f"/api/cs/cases/{cid}/done", headers=self.h(self.tokL))
         self.assertEqual((again.status_code, again.json()["detail"]), (409, "이미 작업 완료 보고를 했습니다"))
         self.assertEqual(self.db.query(AsCaseLog).filter_by(case_id=cid).count(), 1)
+        # 261208: 완료 뒤에도 사진을 더 올린다 — '완료 뒤 추가' 표시, 사무실에 새 보고 표시, 완료 전 사진만 잠근다
+        self.db.execute(update(FIELD_TABLE).where(FIELD_TABLE.c.id == cid).values(field_report_at=None))
+        self.db.commit()
         up = self.photo(cid)
-        self.assertEqual((up.status_code, up.json()["detail"]), (409, "작업 완료 보고 뒤에는 사진을 올릴 수 없습니다"))
-        self.assertEqual(self.client.delete(f"/api/cs/cases/{cid}/photos/{pid}", headers=self.h()).status_code, 409)
+        self.assertEqual(up.status_code, 200, up.text)
+        self.assertIsNotNone(self.row(cid).field_report_at)
+        late = up.json()["id"]
+        r = self.client.delete(f"/api/cs/cases/{cid}/photos/{pid}", headers=self.h())
+        self.assertEqual((r.status_code, r.json()["detail"]), (409, "작업 완료 보고 전에 올린 사진은 지울 수 없습니다"))
+        d = self.client.get(f"/api/cs/cases/{cid}", headers=self.h()).json()
+        flags = {p["id"]: (p["after_done"], bool(p["created_at"])) for p in d["photos"]}
+        self.assertEqual(flags, {pid: (False, True), late: (True, True)})
+        self.assertEqual(self.client.delete(f"/api/cs/cases/{cid}/photos/{late}", headers=self.h(self.tokL)).status_code, 403)
+        self.assertEqual(self.client.delete(f"/api/cs/cases/{cid}/photos/{late}", headers=self.h()).status_code, 200)
         d = self.client.get(f"/api/cs/cases/{cid}", headers=self.h()).json()
         self.assertEqual(d["field_done_by_name"], "김기사")
         self.assertIsNotNone(d["field_done_at"])

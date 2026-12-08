@@ -925,6 +925,13 @@ function CostFields({ idp, costKinds, rows, setRows, disabled }) {
   );
 }
 
+// 사진 아래 작은 글: 올린 시각(MM-DD HH:mm), 완료 보고 뒤에 올린 것은 '완료 뒤 추가' 한 줄 더 (261208)
+function photoCaption(p) {
+  const at = fmtDateTime(p.created_at).slice(5);
+  if (!p.after_done) return at || null;
+  return <><b className="cap-late">완료 뒤 추가</b>{at && <><br />{at}</>}</>;
+}
+
 function buildTimeline(logs, photos, costs) {
   const logIds = new Set(logs.map((l) => l.id));
   const byLog = {};
@@ -998,8 +1005,8 @@ function Timeline({ logs, photos, costs, kinds, costKinds, editingId, busy, done
                 {e.photos.map((p, i) => {
                   const Thumb = isVideoPhoto(p) ? VideoThumb : PhotoThumb;
                   return (
-                    <Thumb key={p.id} photoId={p.id} index={i} onOpen={onOpen}
-                      onRemove={!done && p.mine ? onRemove : null} removing={busy} />
+                    <Thumb key={p.id} photoId={p.id} index={i} onOpen={onOpen} caption={photoCaption(p)}
+                      onRemove={p.mine && (!done || p.after_done) ? onRemove : null} removing={busy} />
                   );
                 })}
               </ul>
@@ -1177,7 +1184,7 @@ function Composer({ c, kinds, costKinds, phrases, onPosted, begin, end, locked }
 
   const submit = async () => {
     const content = text.trim();
-    const todo = done ? [] : items.filter((x) => x.state !== "ok");
+    const todo = items.filter((x) => x.state !== "ok");   // 261208: 완료 뒤에도 올린다
     const wantDone = !done && finish;
     if (!content && !costList.length && !todo.length && !wantDone) {
       setMsgs([{ kind: "warn", text: "올릴 글 · 비용이나 사진 · 영상을 넣어 주세요" }]);
@@ -1192,7 +1199,7 @@ function Composer({ c, kinds, costKinds, phrases, onPosted, begin, end, locked }
       setMsgs([{ kind: "warn", text: `글은 ${CONTENT_MAX.toLocaleString()}자까지 쓸 수 있습니다` }]);
       return;
     }
-    if (wantDone && !window.confirm("작업 완료로 보고합니다. 완료 보고 뒤에는 사진 · 영상을 더 올리거나 지울 수 없습니다(글은 계속 올릴 수 있습니다). 올릴까요?")) return;
+    if (wantDone && !window.confirm("작업 완료로 보고합니다. 완료 보고 전에 올린 사진 · 영상은 지울 수 없게 됩니다(그 뒤에도 글 · 비용 · 사진은 더 올릴 수 있습니다). 올릴까요?")) return;
     const withLog = !!content || costList.length > 0;
     if (!lock(withLog ? "log" : todo.length ? "upload" : "done")) return;
     setMsgs([]);
@@ -1274,7 +1281,7 @@ function Composer({ c, kinds, costKinds, phrases, onPosted, begin, end, locked }
     if (changed) onPosted(!out.some((m) => m.kind === "warn" || m.kind === "error"));
   };
 
-  const canSend = !busy && (text.trim() || costList.length || (!done && (items.length || finish)));
+  const canSend = !busy && (text.trim() || costList.length || items.length || (!done && finish));
   return (
     <div className="card composer" id="report">
       <h2 className="section-title">현장 보고</h2>
@@ -1302,11 +1309,10 @@ function Composer({ c, kinds, costKinds, phrases, onPosted, begin, end, locked }
         </div>
       </div>
 
-      {done ? (
-        <p className="hint">작업 완료 보고를 한 건이라 사진 · 영상은 더 올릴 수 없습니다. 글 기록은 올릴 수 있습니다.</p>
-      ) : (
+      {(
         <div className="field">
           <span className="field-label">사진 · 영상 <span className="opt">(여러 개 고르기)</span></span>
+          {done && <p className="hint">작업 완료 보고 뒤에 올리는 사진 · 영상은 이력에 '완료 뒤 추가'로 보이고, 사무실에 새 현장 보고로 알립니다.</p>}
           <CaptureTip />
           <label htmlFor="r-files" className="sr-only">사진 · 영상 파일 고르기</label>
           <input id="r-files" ref={fileRef} type="file" accept="image/*,video/*" multiple className="sr-only" tabIndex={-1} onChange={onPick} />
@@ -1354,8 +1360,8 @@ function Composer({ c, kinds, costKinds, phrases, onPosted, begin, end, locked }
           : phase === "upload" ? <><Spinner /> 올리는 중…</>
           : phase === "done" ? <><Spinner /> 완료 보고하는 중…</>
           : phase === "prepare" ? <><Spinner /> 준비하는 중…</>
-          : !done && failed && !text.trim() && failed === items.length ? `실패한 것 다시 올리기 (${failed})`
-          : `보고 올리기${!done && items.length ? ` (사진 · 영상 ${items.length}개)` : ""}${costTotal ? ` · 비용 ${won(costTotal)}원` : ""}${!done && finish ? " · 작업 완료" : ""}`}
+          : failed && !text.trim() && failed === items.length ? `실패한 것 다시 올리기 (${failed})`
+          : `보고 올리기${items.length ? ` (사진 · 영상 ${items.length}개)` : ""}${costTotal ? ` · 비용 ${won(costTotal)}원` : ""}${!done && finish ? " · 작업 완료" : ""}`}
       </button>
       {showPhrases && <PhraseSheet phrases={phrases} selected={pickedPhrases} onDone={onPhrases} onClose={closePhrases} />}
     </div>
