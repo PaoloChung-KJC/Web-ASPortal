@@ -9,6 +9,7 @@
 > **261208 실제 설치를 마쳤다(KJC-MES).** 그때 달라진 점을 각 절에 반영했다:
 > 고객 사이트 서비스 계정을 같이 씀(4-1) · `pg_hba.conf` 는 손댈 것이 없었음(2절 6번) · `DATABASE_URL` 의 `@` 실수(5절) ·
 > `UnicodeDecodeError` 진단(6절) · 앱 풀 ID 넣는 곳(8절) · DNS 직후 인증서 실패와 기다리기(9-2) · 80번은 넘김 전용 사이트로(9-2) .
+> **설치 뒤 첫 시험에서 현장 기록 올리기가 IIS `404.8` 로 막혔다** — `web-cs.config` 의 숨김 조각 `logs` 가 기록 API 주소(`/api/cs/cases/{id}/logs`)와 겹친 것. `logs` 를 숨김에서 뺐다(이미 설치한 서버는 `web.config` 에서 그 한 줄을 지운다).
 > `preflight --cs` 의 'DB 계정 권한' 확인은 이때 실제 PostgreSQL 에서 처음 돌아 `[확인]` 으로 통과했다.
 
 ## 0. 순서 (이 순서대로)
@@ -296,9 +297,9 @@ DSM 리버스 프록시에 이 주소의 규칙이 있으면 없앤다.
 넣은 뒤 **공개 DNS 와 담당 DNS 서버 모두에서** 보이는지 본다:
 
 ```powershell
-Resolve-DnsName <도메인> -Type NS -Server 8.8.8.8 -DnsOnly        # 담당 DNS 서버 이름(NameHost)
+Resolve-DnsName <도메인> -Type NS -Server dns.google -DnsOnly        # 담당 DNS 서버 이름(NameHost)
 Resolve-DnsName <CS 주소> -Server <담당 DNS 서버 이름> -DnsOnly     # 담당 서버가 둘이면 둘 다
-Resolve-DnsName <CS 주소> -Server 8.8.8.8 -DnsOnly
+Resolve-DnsName <CS 주소> -Server dns.google -DnsOnly
 ```
 
 모두 이 서버의 공인 주소가 나와야 9-2 로 간다.

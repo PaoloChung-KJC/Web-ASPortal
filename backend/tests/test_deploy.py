@@ -34,6 +34,17 @@ class DeployFilesTest(unittest.TestCase):
         hidden = {e.get("segment") for e in root.findall(".//hiddenSegments/add")}
         self.assertTrue({"backend", "deploy", ".git"} <= hidden, hidden)
 
+    def test_hidden_segments_do_not_block_api_paths(self):
+        # hiddenSegments 는 주소 어느 자리의 이름이든 404.8 로 막는다 — API 주소 조각과 겹치면 그 API 가 IIS 에서 404 (261208 CS 'logs')
+        from app.cs_main import app as cs_app
+        from app.main import app as portal_app
+        for cfg, app in (("web-cs.config", cs_app), ("web.config", portal_app)):
+            root = ET.parse(DEPLOY / cfg).getroot()
+            hidden = {e.get("segment").lower() for e in root.findall(".//hiddenSegments/add")}
+            for route in app.routes:
+                parts = {p.lower() for p in getattr(route, "path", "").split("/") if p and not p.startswith("{")}
+                self.assertFalse(parts & hidden, f"{cfg}: {route.path} 가 숨김 조각 {parts & hidden} 에 걸린다")
+
     def test_web_config_has_no_settings_values(self):
         text = (DEPLOY / "web.config").read_text(encoding="utf-8")
         for word in ("DATABASE_URL", "SECRET_KEY", "postgresql", "password"):
