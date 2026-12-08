@@ -5,6 +5,11 @@
 > 특히 `python -m app.preflight --cs` 의 **PostgreSQL 권한 확인 부분은 실제 PostgreSQL 에서 한 번도 돌려 보지 못했다** — 이 서버에서 처음 도는 것이 첫 진짜 확인이다.
 > 막히는 곳이 나오면 그 화면이나 오류 글을 그대로 알려 주면 안내를 고친다.
 > 값(계정·비밀번호·주소·키)은 `<자리표시>` 로만 적었다. 실제 값은 이 문서에 적어 두지 않는다.
+>
+> **261208 실제 설치를 마쳤다(KJC-MES).** 그때 달라진 점을 각 절에 반영했다:
+> 고객 사이트 서비스 계정을 같이 씀(4-1) · `pg_hba.conf` 는 손댈 것이 없었음(2절 6번) · `DATABASE_URL` 의 `@` 실수(5절) ·
+> `UnicodeDecodeError` 진단(6절) · 앱 풀 ID 넣는 곳(8절) · DNS 직후 인증서 실패와 기다리기(9-2) · 80번은 넘김 전용 사이트로(9-2) .
+> `preflight --cs` 의 'DB 계정 권한' 확인은 이때 실제 PostgreSQL 에서 처음 돌아 `[확인]` 으로 통과했다.
 
 ## 0. 순서 (이 순서대로)
 
@@ -47,16 +52,26 @@
 
 3. 로그에 `CREATE ROLE` 과 `GRANT` 줄들이 있고 `ERROR` 가 없어야 한다.
    (`as_case` 에 `field_report_at` 같은 칸이 없다는 오류가 나면 1단계의 CRM 묶음이 아직 반영되지 않은 것이다. 그것부터 한다.)
-4. **비밀번호는 psql 에서 직접 정한다** (명령 기록에 남기지 않기 위해). NAS 에서:
+4. **비밀번호는 psql 에서 직접 정한다** (명령 기록에 남기지 않기 위해). 입력을 받아야 하므로 작업 스케줄러로는 안 되고 **NAS 에 SSH 로 들어가서** 한다
+   (PowerShell `ssh <DSM 관리자 계정>@<NAS 주소>` — DSM 관리자 그룹 계정, DSM > 터미널 및 SNMP 에서 SSH 가 켜져 있어야 한다):
 
 ```bash
-/usr/local/bin/docker exec -it kjc-postgres psql -U <DB 관리자 계정> -d crm_rma
+sudo /usr/local/bin/docker exec -it kjc-postgres psql -U <DB 관리자 계정> -d crm_rma
 ```
-   들어간 다음 `\password <CS_DB_USER>` → 새 비밀번호를 두 번 입력 → `\q`. 이 비밀번호는 5절의 `.env` 에만 쓴다.
+   들어간 다음 먼저 `\du <CS_DB_USER>` 로 계정이 생겼는지 보고 → `\password <CS_DB_USER>` → 새 비밀번호를 두 번 입력 → `\q`. 이 비밀번호는 5절의 `.env` 에만 쓴다.
+   **비밀번호는 영문 · 숫자만 쓴다.** `@ : / # % ?` 가 들어가면 5절의 접속 주소가 깨진다.
+   비밀번호가 맞는지는 NAS 에서 이렇게 본다(비밀번호를 묻는다. 컨테이너 안의 127.0.0.1 은 비밀번호 없이 통과하므로 컨테이너 주소로 접속해 본다):
+```bash
+sudo /usr/local/bin/docker exec -it kjc-postgres sh -c 'psql -h "$(hostname -i | cut -d" " -f1)" -U <CS_DB_USER> -d crm_rma -c "select 1"'
+```
 5. **끝나면 값을 넣은 사본 파일을 NAS 에서 지운다.**
 6. 이 서버에서 NAS PostgreSQL 포트(15432)가 닿는지는 고객 사이트 설치(`install.md` 1-1 · 1-2)에서 이미 했다.
    **`pg_hba.conf` 와 NAS 방화벽 규칙에 CS 계정도 추가해야 한다**: `install.md` 1-2 의 `pg_hba.conf` 줄과 같은 모양으로 `<CS_DB_USER>` 용 한 줄을 더한다
    (출발지는 이 서버 하나만). 방화벽 15432 규칙은 출발지가 같으므로 그대로 쓴다.
+   **먼저 지금 내용을 본다** — 261208 설치 때는 이미 `host all all all scram-sha-256` 줄이 있어(모든 계정 · 비밀번호 필요) **더할 것이 없었다.** 출발지 제한은 NAS 방화벽(15432 = 이 서버만)이 맡는다.
+```bash
+sudo /usr/local/bin/docker exec kjc-postgres sh -c 'grep -v "^#" "$(psql -U <DB 관리자 계정> -d crm_rma -t -A -c "SHOW hba_file;")" | grep -v "^$"'
+```
 
 계정을 없애는 방법은 `db-account-cs.sql` 끝의 주석.
 
@@ -83,9 +98,25 @@ CRM 이 쓰는 앱과 **따로**, CS 사이트용으로 새로 등록한다(돌�
 
 ### 4-1. 전용 Windows 계정
 
-고객 사이트 계정과 **따로 만들기를 권한다**(한쪽이 뚫려도 다른 쪽 `.env` 가 안 보이게). 번거로우면 같은 계정을 써도 되지만, 그때는 그 계정에 두 사이트 폴더 권한이 다 생긴다.
+두 가지 방법이 있다.
+
+**가. 고객 사이트 서비스 계정을 같이 쓴다 (261208 실제 설치에서 쓴 방법)**
+고객 사이트가 이미 그 계정으로 NAS 사진 폴더에 저장하고 있으므로 **새 Windows 계정 · 새 NAS 사용자가 필요 없다.**
+대신 한 사이트가 뚫리면 두 사이트의 `.env` 가 모두 그 계정에 보인다(그 점을 알고 고른다).
+
+```powershell
+# 고객 사이트 앱 풀(ASPortal)이 쓰는 계정 이름
+& "$env:windir\system32\inetsrv\appcmd.exe" list apppool ASPortal /text:processModel.userName
+# 그 계정의 비밀번호를 모를 때 (관리자만 볼 수 있다. 화면에 나오므로 캡처 · 채팅에 남기지 않는다. 바꾸지 않는다 — 바꾸면 고객 사이트 · NAS 사진 저장이 같이 멈춘다)
+& "$env:windir\system32\inetsrv\appcmd.exe" list apppool ASPortal /text:processModel.password
+```
+
+이 계정 이름을 아래 `<CS 서비스 계정>` 자리에 모두 넣는다(4-2 폴더 권한 · 5절 `.env` 권한 · 6절 `runas` · 8절 앱 풀 ID). 아래 `New-LocalUser` 와 NAS 사용자 만들기는 건너뛴다.
+
+**나. 따로 만든다** — 한쪽이 뚫려도 다른 쪽 `.env` 가 안 보인다. 대신 NAS 에 사용자를 하나 더 만든다.
 
 - 이 서버가 도메인에 가입돼 있지 않으면: 로컬 계정 `<CS 서비스 계정>` 을 만들고 **NAS 에도 같은 ID · 같은 비밀번호의 사용자**를 만들어 사진 공유 폴더(`crm-rma\uploads\as`)에 읽기/쓰기 권한을 준다.
+  (직원 ID 로는 안 된다: 사진은 사람이 아니라 IIS 에서 도는 이 계정 이름으로 NAS 에 저장되고, 도메인이 없으면 NAS 는 같은 이름 · 같은 비밀번호로만 이 계정을 알아본다.)
 - **관리자가 아닌** 일반 계정이어야 한다. `Administrators` 에 넣지 않고, SQL Server 에 로그인을 만들지 않는다.
 
 ```powershell
@@ -156,11 +187,17 @@ icacls C:\Webproject\Web-ASPortal-CS\backend\.env /inheritance:r /grant "Adminis
 
 비밀번호에 `@ : / # %` 같은 글자가 있으면 접속 주소 안에서 깨진다 — 그런 글자가 없는 비밀번호를 쓰거나 URL 인코딩한다.
 
+> ⚠ **261208 설치 때 실제로 난 실수:** 표의 `<계정>:<비밀번호>@` 모양을 채우다 `cs_field:@<비밀번호>@<NAS 주소>` 처럼 `@` 가 두 번 들어갔다.
+> 그러면 비밀번호가 빈칸으로, `<비밀번호>@<NAS 주소>` 가 서버 이름으로 읽혀 6절에서 `UnicodeDecodeError` 가 난다.
+> 저장 뒤 `DATABASE_URL` 줄에 **`@` 가 딱 한 개**인지, 기호는 `: / + .` 뿐인지 눈으로 본다.
+> 다른 값(`AS_UPLOAD_DIR` · `FFMPEG_PATH` · NAS 주소)은 고객 사이트 `C:\Webproject\Web-ASPortal\backend\.env` 에서 그대로 옮겨 오면 된다(그 파일은 보기만 한다). 고객 사이트 `.env` 에는 `OIDC_...` 줄이 없는 것이 정상이다.
+> `OIDC_DISCOVERY_URL` 에는 호스트 이름만이 아니라 `https://…/webman/sso/.well-known/openid-configuration` **전체 주소**를 넣는다.
+
 ---
 
 ## 6. 점검 (전용 계정으로, **`--cs`**)
 
-전용 계정으로 PowerShell 을 연다(`runas /user:<CS 서비스 계정> powershell`):
+전용 계정으로 PowerShell 을 연다(`runas /user:<CS 서비스 계정> powershell` — 비밀번호를 모르면 4-1 가.의 `processModel.password` 로 본다. 새로 뜬 창에서 아래를 한다):
 
 ```powershell
 cd C:\Webproject\Web-ASPortal-CS\backend
@@ -177,10 +214,20 @@ cd C:\Webproject\Web-ASPortal-CS\backend
 | `[문제]` | 조치 |
 |---|---|
 | SECRET_KEY | `backend\.env` 에 `SECRET_KEY` 를 넣는다 |
-| DB 접속 | `DATABASE_URL` 의 주소 · 계정 · 비밀번호 → 2절 6번의 `pg_hba.conf` · 방화벽 |
+| DB 접속 | `DATABASE_URL` 의 주소 · 계정 · 비밀번호 → 2절 6번의 `pg_hba.conf` · 방화벽. 괄호 안이 `UnicodeDecodeError` 면 아래 설명 |
 | 표·칸 | 적힌 표·칸 이름을 본다. **CRM 묶음(0절 1번)을 먼저 올린다** |
 | DB 계정 권한 | 위 설명 |
 | 사진 폴더 | 전용 계정으로 `dir \\<NAS 주소>\<공유 이름>\crm-rma\uploads\as` 가 되는지, NAS 쪽 사용자 · 권한(4-1절) |
+
+**`DB 접속 — 접속하지 못했습니다 (UnicodeDecodeError)` 일 때:** 한글 Windows 에서 접속 실패 오류 글이 읽히지 않아 진짜 원인이 가려진 것이다.
+포트(`Test-NetConnection <NAS 주소> -Port 15432` 가 `True`)와 비밀번호(2절 4번의 확인)가 맞으면, 거의 언제나 `DATABASE_URL` 모양이 깨진 것이다(5절의 `@` 실수).
+같은 창에서 아래로 프로그램이 읽은 값을 본다 — 주소 · 포트 · 계정 · DB 이름과 비밀번호 **글자 수**만 찍고, 접속 오류 글을 한글로 풀어 보여 준다(비밀번호 자체는 찍지 않는다. 다만 주소가 깨져 있으면 비밀번호가 주소 자리에 찍히므로 캡처 · 채팅에 남기지 않는다):
+
+```powershell
+.\.venv\Scripts\python.exe -c "import os,psycopg2;from dotenv import load_dotenv;load_dotenv('.env');from sqlalchemy.engine import make_url;u=make_url(os.environ['DATABASE_URL']);print(u.host,u.port,u.username,u.database,'pwlen',len(u.password or ''));exec('try:\n psycopg2.connect(host=u.host,port=u.port,user=u.username,password=u.password,dbname=u.database);print(\'OK\')\nexcept UnicodeDecodeError as e:\n print(e.object.decode(\'cp949\',\'replace\'))')"
+```
+
+`pwlen 0` 이거나 주소 자리에 `@` 가 섞여 있으면 5절대로 그 줄을 다시 쓴다.
 
 ---
 
@@ -213,7 +260,7 @@ $appcmd = "$env:windir\system32\inetsrv\appcmd.exe"
 ```
 
 앱 풀 계정은 IIS 관리자에서 넣는다(비밀번호를 명령 기록에 남기지 않기 위해):
-IIS 관리자 > 응용 프로그램 풀 > ASPortalCS > 고급 설정 > ID > 사용자 지정 계정 > `<CS 서비스 계정>` 과 비밀번호.
+IIS 관리자 > **응용 프로그램 풀**(사이트가 아니다 — 사이트의 고급 설정에는 계정 칸이 없다) > ASPortalCS > 고급 설정 > 프로세스 모델 > ID 줄의 `...` > 사용자 지정 계정 > 설정 > `<CS 서비스 계정>` 과 비밀번호.
 
 - 이 서버에는 DefaultAppPool 이 없으므로 **새 앱 풀이 꼭 필요하다**(위에서 만든다). 고객 사이트의 `ASPortal` 앱 풀과 섞지 않는다.
 - 바인딩의 호스트 이름(`<CS 주소>`)이 있어서 기존 사이트들의 80 · 443 과 겹치지 않는다. 기존 사이트의 바인딩 · 인증서 · 앱 풀은 건드리지 않는다.
@@ -228,8 +275,9 @@ CS 사이트에는 고객 사이트의 `health` 주소가 없다. 로그인하�
 ```powershell
 & $appcmd start site ASPortalCS
 try { Invoke-WebRequest http://127.0.0.1/api/cs/me -Headers @{ Host = "<CS 주소>" } -UseBasicParsing } catch { $_.Exception.Response.StatusCode.value__ }
-Get-Content C:\Webproject\Web-ASPortal-CS\logs\cs-portal*.log -Tail 20
+Get-Content C:\Webproject\Web-ASPortal-CS\logs\cs-portal*.log -Tail 20 -Encoding UTF8
 ```
+(`-Encoding UTF8` 을 빼면 기록의 한글이 깨져 보인다. 파일은 정상이다.)
 
 `401` 이 나오고, 기록에 `Uvicorn running on http://127.0.0.1:<포트>` 가 보여야 한다. 기록에 `SECRET_KEY 가 설정되지 않아 CS 현장 사이트를 막았습니다` 가 보이면 5절의 `SECRET_KEY` 를 넣는다.
 아무 기록도 없으면 Windows 이벤트 뷰어 > 응용 프로그램에서 `HttpPlatformHandler` 오류를 본다(대부분 `web.config` 의 경로가 틀렸거나 전용 계정이 폴더를 못 읽는 경우다).
@@ -244,17 +292,51 @@ Get-Content C:\Webproject\Web-ASPortal-CS\logs\cs-portal*.log -Tail 20
 `<CS 주소>` 가 이 서버로 오게 한다: DNS 에 이 주소의 레코드를 만들고, 공유기/방화벽의 **443 전달**을 이 서버로 맞춘다(고객 사이트가 이미 443 을 이 서버로 받고 있으면 호스트 이름이 다르기만 하면 된다).
 DSM 리버스 프록시에 이 주소의 규칙이 있으면 없앤다.
 
+레코드는 **그 도메인을 실제로 관리하는 곳**(담당 DNS 서버의 회사)에 넣는다. 사내 DNS 에만 넣으면 이 서버에서는 보여도 밖(인증서 발급처 · 폰)에서는 안 보인다.
+넣은 뒤 **공개 DNS 와 담당 DNS 서버 모두에서** 보이는지 본다:
+
+```powershell
+Resolve-DnsName <도메인> -Type NS -Server 8.8.8.8 -DnsOnly        # 담당 DNS 서버 이름(NameHost)
+Resolve-DnsName <CS 주소> -Server <담당 DNS 서버 이름> -DnsOnly     # 담당 서버가 둘이면 둘 다
+Resolve-DnsName <CS 주소> -Server 8.8.8.8 -DnsOnly
+```
+
+모두 이 서버의 공인 주소가 나와야 9-2 로 간다.
+
 ### 9-2. 인증서 (Let's Encrypt · win-acme 예)
 
 SSO 로 돌아올 때 쓰는 보안 쿠키 때문에 **https 가 되어야 로그인이 된다.** `OIDC_REDIRECT_URI` 가 `https` 로 시작하면 로그인 확인용 쿠키를 보안 쿠키로만 보내기 때문에, `http` 로는 로그인이 끝나지 않는다. 그래서 인증서를 먼저 붙인다.
 
 - 이 서버에 이미 인증서를 받는 방법이 있으면(고객 사이트 인증서를 받은 방법) **같은 방법**으로 `<CS 주소>` 인증서를 받는다.
+  **KJC-MES 는 win-acme 를 쓴다**(261208 확인). 위치는 자동 갱신 작업에서 찾는다:
+  ```powershell
+  (Get-ScheduledTask -TaskName "win-acme renew*").Actions | Select-Object Execute
+  ```
+  그 `wacs.exe` 를 관리자로 실행 → `N`(기본 설정으로 새 인증서) → 사이트 목록에서 `ASPortalCS` 번호 → 바인딩은 Enter(전부) → `y`.
+  `Authorization result: valid` → `Adding new https binding *:443:<CS 주소>` → `Next renewal due after …` 가 나오면 끝(자동 갱신에도 등록된다). `Q` 로 나온다.
+- ⚠ **DNS 를 넣자마자 시도하면 `NXDOMAIN` 으로 실패한다.** 9-1 의 세 명령이 모두 주소를 돌려주어도, 인증서 발급처가 처음 실패 때 받은 "없음" 답을 **최대 한 시간쯤** 기억한다.
+  그때는 `retry` 에 `n` → `Q` 로 나와 **한 시간쯤 기다렸다가** 다시 한다. Let's Encrypt 는 같은 주소로 **한 시간에 5번 실패하면 막으므로** 곧바로 여러 번 다시 하지 않는다.
 - 없으면 win-acme(Let's Encrypt 클라이언트)를 쓸 수 있다. 개요: win-acme 를 받아 관리자로 실행 → 새 인증서 → IIS 사이트 `ASPortalCS` 선택 → 호스트 이름 `<CS 주소>` → 확인(검증)은 80 번 포트로 한다.
   그래서 **8절의 http(80) 바인딩과 DNS 가 먼저 되어 있어야 한다.** 받으면 win-acme 가 https(443) 바인딩을 만들고 자동 갱신 작업도 등록한다.
   (이 서버에서 win-acme 를 처음 쓰는 것이면, 실행 중 나오는 질문과 화면을 그대로 알려 주면 안내를 고친다.)
 - 직접 하려면: 인증서를 서버에 넣고(IIS 관리자 > 서버 인증서) 사이트 ASPortalCS > 바인딩 > 추가: 종류 `https`, 포트 `443`, 호스트 이름 `<CS 주소>`, **"서버 이름 표시 필요(SNI)" 체크**, 인증서 선택.
   SNI 를 쓰므로 기존 사이트의 443 인증서와 함께 쓸 수 있다.
-- https 가 되면 이 사이트의 **http(80) 바인딩을 지운다**(검증이 끝난 뒤. win-acme 자동 갱신이 80 번을 쓰면 지우지 말고 알려 달라).
+- https 가 되면 **80 번은 https 로 넘기는 작은 사이트가 받게 한다** — 고객 사이트(`ASPortal-http` · `C:\Webproject\Web-ASPortal-http\index.html`)와 같은 방식이다.
+  `http://` 로 들어와 로그인하면 확인용 쿠키(보안 쿠키)가 저장되지 않아 **"SSO 상태값이 유효하지 않습니다"** 로 로그인이 끝나지 않기 때문이다.
+  win-acme 자동 갱신(SelfHosting)은 IIS 의 80 번 바인딩이 아니라 스스로 80 번을 잠깐 열어 확인하므로, CS 사이트에서 80 을 빼도 갱신된다(고객 사이트도 이 구조로 갱신된다).
+
+```powershell
+New-Item -ItemType Directory -Force C:\Webproject\Web-ASPortal-CS-http
+Set-Content -Encoding UTF8 C:\Webproject\Web-ASPortal-CS-http\index.html '<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta http-equiv="refresh" content="0; url=https://<CS 주소>/"><title>KJC CS</title></head><body><p><a href="https://<CS 주소>/">https://<CS 주소>/</a></p><script>location.replace("https://<CS 주소>/")</script></body></html>'
+$appcmd = "$env:windir\system32\inetsrv\appcmd.exe"
+& $appcmd set site ASPortalCS "/-bindings.[protocol='http',bindingInformation='*:80:<CS 주소>']"
+& $appcmd add site /name:ASPortalCS-http /bindings:"http/*:80:<CS 주소>" /physicalPath:"C:\Webproject\Web-ASPortal-CS-http" /applicationDefaults.applicationPool:ASPortal-http
+& $appcmd start site ASPortalCS-http
+& $appcmd list site | Select-String "ASPortalCS"
+```
+
+  `ASPortalCS` 는 `https/*:443:<CS 주소>` 만, `ASPortalCS-http` 는 `http/*:80:<CS 주소>` 만 있어야 한다(80 빼기 명령을 두 번 하면 두 번째는 `찾을 수 없습니다` — 이미 빠진 것이라 괜찮다).
+  확인은 **시크릿 창**에서 `http://<CS 주소>` → `https://` 로 바뀌는지. 설치 중 http 로 열어 본 브라우저는 옛 화면이 남아 있어 안 넘어가 보일 수 있다(Ctrl+F5).
 
 ### 9-3. 밖에서 열려 있는 포트 확인
 
@@ -289,7 +371,7 @@ ffmpeg 설치는 `install.md` 13절의 1번(이미 설치했으면 건너뜀), �
 |---|---|
 | 직원 한 명만 끊기 | CRM 사용자 권한에서 그 직원의 '외부 CS 접속'을 N 으로 → 다음 요청부터 끊긴다 |
 | 사이트 전체 끊기 | IIS 에서 ASPortalCS 사이트 중지. 고객 사이트 · CRM 에는 아무 영향이 없다 |
-| 완전히 지우기 | 사이트 · 앱 풀 `ASPortalCS` 삭제 → `C:\Webproject\Web-ASPortal-CS` 삭제 → CS 전용 계정(Windows) 삭제 → `db-account-cs.sql` 끝의 되돌리기(DB 계정 삭제) → SSO 서버에서 CS 앱 삭제 → DNS · 443 · `pg_hba.conf` 줄 정리 |
+| 완전히 지우기 | 사이트 · 앱 풀 `ASPortalCS` 와 넘김 사이트 `ASPortalCS-http` 삭제(앱 풀 `ASPortal-http` 는 고객 넘김 사이트가 쓰므로 남긴다) → `C:\Webproject\Web-ASPortal-CS` · `-CS-http` 삭제 → win-acme 에서 이 사이트 갱신 삭제(`A: Manage renewals`) → CS 전용 계정(Windows)을 따로 만들었으면 삭제(고객 사이트 계정을 같이 썼으면 **지우지 않는다** — 두 폴더에 준 권한만 폴더와 함께 사라진다) → `db-account-cs.sql` 끝의 되돌리기(DB 계정 삭제) → SSO 서버에서 CS 앱 삭제 → DNS · 443 · `pg_hba.conf` 줄 정리 |
 
 CS 사이트로 올린 현장 기록 · 사진은 NAS(DB · 사진 폴더)에 있으므로 사이트를 지워도 남는다.
 CRM 쪽 변경(새 칸)은 더하기뿐이라 되돌릴 필요가 없다(되돌리고 싶으면 CRM 묶음의 `-되돌리기` 폴더, 새 칸은 남아도 무해).
