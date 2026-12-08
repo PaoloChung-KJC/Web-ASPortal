@@ -554,3 +554,11 @@ div.thumb-video-tile { cursor: default !important; }
   }
   .spin { border-right-color: currentColor; opacity: .5; }
 }
+
+/* 현장 보고 — '작업이 끝났음' 체크 줄 (2026-12-08) */
+.check-line { display: flex; align-items: flex-start; gap: 10px; margin: 16px 0 4px; padding: 12px; border: 1px solid var(--line); border-radius: 8px; font-size: 15px; font-weight: 600; cursor: pointer; }
+.check-line input { width: 22px; height: 22px; margin: 0; flex: 0 0 auto; accent-color: var(--accent); }
+.check-line .opt { font-weight: 400; }
+.composer .done-line { margin: 16px 0 4px; }
+/* 이력 — 기록 밑에 같이 올린 사진 */
+.log-media { margin-top: 10px; }

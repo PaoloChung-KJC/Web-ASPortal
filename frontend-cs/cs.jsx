@@ -72,8 +72,9 @@ async function api(path, opts = {}) {
 }
 
 // 사진·영상 한 개 올리기. 진행률(0~100)을 알려 주려고 fetch 대신 XMLHttpRequest — 오류 처리는 api() 와 같게
-function uploadMedia(caseId, item, n, onProgress) {
+function uploadMedia(caseId, item, n, onProgress, logId) {
   const form = new FormData();
+  if (logId) form.append("log_id", String(logId)); // 같이 올린 기록에 묶는다(이 건의 내 현장 기록만 — 서버가 확인)
   form.append("file", item.blob, item.kind === "video" ? (item.name || `video-${n}.mp4`) : `photo-${n}.jpg`);
   if (item.trim) { // 고른 구간 — 서버가 이 구간(최대 1분)만 남긴다
     form.append("trim_start", item.trim.start.toFixed(3));
@@ -521,41 +522,6 @@ function PhraseSheet({ phrases, selected, onDone, onClose }) {
   );
 }
 
-// 작업 완료 보고 확인 창 (메모는 써도 되고 안 써도 된다)
-// error: 보고 실패 문구(409 밖) — 창을 닫지 않고 쓴 메모를 둔 채 창 안에 보여 준다
-function DoneSheet({ busy, error, onSubmit, onClose }) {
-  const [note, setNote] = useState("");
-  const boxRef = useRef(null);
-  const close = useCallback(() => { if (!busy) onClose(); }, [busy, onClose]);
-  useSheet(boxRef, close);
-  return (
-    <div className="sheet-wrap" onClick={(e) => { if (e.target === e.currentTarget) close(); }}>
-      <div className="sheet" role="dialog" aria-modal="true" aria-labelledby="done-title" tabIndex={-1} ref={boxRef}>
-        <div className="sheet-head">
-          <h2 className="sheet-title" id="done-title">작업 완료 보고</h2>
-          <button type="button" className="sheet-close" onClick={close} aria-label="닫기">✕</button>
-        </div>
-        <div className="sheet-body">
-          {error && <Banner kind="error">{error}</Banner>}
-          <p className="done-ask">이 건의 현장 작업을 마쳤다고 사무실에 알릴까요?</p>
-          <p className="field-hint">보고한 뒤에는 사진 · 영상을 더 올리거나 지울 수 없습니다. 글 기록은 계속 남길 수 있습니다.</p>
-          <div className="field">
-            <label htmlFor="done-note">메모 <span className="opt">(선택)</span></label>
-            <textarea id="done-note" value={note} onChange={(e) => setNote(e.target.value)} rows={3}
-              maxLength={CONTENT_MAX - 20} placeholder="사무실에 남길 말이 있으면 적어 주세요" disabled={busy} />
-          </div>
-        </div>
-        <div className="sheet-foot sheet-foot-2">
-          <button type="button" className="btn btn-secondary btn-lg" onClick={close} disabled={busy}>취소</button>
-          <button type="button" className="btn btn-primary btn-lg" onClick={() => onSubmit(note)} disabled={busy}>
-            {busy ? <><Spinner /> 보고하는 중…</> : "완료 보고하기"}
-          </button>
-        </div>
-      </div>
-    </div>
-  );
-}
-
 // ---- 화면 전환 (location.hash — 폰 뒤로 가기 동작) ----
 
 function parseHash() {
@@ -874,29 +840,94 @@ function PhotoViewer({ url, kind, onClose }) {
   );
 }
 
-function MediaGroup({ title, list, onOpen, onRemove, removing, empty }) {
-  const nPhoto = list.filter((p) => !isVideoPhoto(p)).length;
-  const nVideo = list.length - nPhoto;
+// ---- 상세: 이력 ----
+// 이 건의 기록(사무실 · 현장)과 사진 · 영상을 한 줄기로. 사진은 같이 올린 기록(log_id) 밑에 붙이고,
+// 묶일 기록이 없는 사진(옛 사진 · 글 없이 올린 것 · 고객 사진 · 기록이 지워진 것)은 같은 날 · 같은 사람끼리 한 항목.
+// 정렬: 날짜 내림차순. 같은 날은 기록(나중 것 위) 다음에 사진만 항목(나중 것 위).
+
+function localDay(iso) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return String(iso).slice(0, 10);
+  const p2 = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`;
+}
+
+function mediaSrc(p) {
+  return p.uploaded_by === "customer" ? "고객" : p.uploaded_by === "field" ? "현장" : "사무실";
+}
+
+function buildTimeline(logs, photos) {
+  const logIds = new Set(logs.map((l) => l.id));
+  const byLog = {};
+  const loose = {};
+  photos.forEach((p) => {
+    if (p.log_id && logIds.has(p.log_id)) {
+      (byLog[p.log_id] = byLog[p.log_id] || []).push(p);
+      return;
+    }
+    const day = localDay(p.created_at);
+    const k = `${day}|${p.uploaded_by}|${p.uploaded_by_name || ""}`;
+    if (!loose[k]) loose[k] = { key: `p${p.id}`, date: day, log: null, photos: [], src: mediaSrc(p), who: p.uploaded_by_name || "", top: 0 };
+    loose[k].photos.push(p);
+    loose[k].top = Math.max(loose[k].top, p.id);
+  });
+  const entries = logs.map((l) => ({ key: `l${l.id}`, date: l.log_date || "", log: l, photos: byLog[l.id] || [], top: l.id }))
+    .concat(Object.values(loose));
+  entries.sort((a, b) => {
+    if (a.date !== b.date) return a.date < b.date ? 1 : -1;
+    if (!!a.log !== !!b.log) return a.log ? -1 : 1;
+    return b.top - a.top;
+  });
+  return entries;
+}
+
+function Timeline({ logs, photos, kinds, editingId, busy, done, onEdit, onSave, onCancel, onOpen, onRemove }) {
+  const entries = buildTimeline(logs, photos);
+  if (!entries.length) return <p className="muted small">아직 이력이 없습니다.</p>;
   return (
-    <div className="media-group">
-      <h3 className="sub-title">{title} <span className="opt">(사진 {nPhoto}장 · 영상 {nVideo}개)</span></h3>
-      {list.length === 0 ? <p className="muted small">{empty}</p> : (
-        <ul className="thumbs">
-          {list.map((p, i) => {
-            const Thumb = isVideoPhoto(p) ? VideoThumb : PhotoThumb;
-            const who = p.uploaded_by === "field" ? `현장 · ${p.uploaded_by_name || ""}` : p.uploaded_by === "customer" ? "" : (p.uploaded_by_name || "직원");
-            return (
-              <Thumb key={p.id} photoId={p.id} index={i} caption={who} onOpen={onOpen}
-                onRemove={onRemove && p.mine ? onRemove : null} removing={removing} />
-            );
-          })}
-        </ul>
-      )}
-    </div>
+    <ol className="logs">
+      {entries.map((e) => {
+        const l = e.log;
+        const field = l ? l.source === "field" : e.src === "현장";
+        return (
+          <li key={e.key} className={"log" + (field ? " log-field" : "")}>
+            <div className="log-head">
+              <span className="log-date">{e.date || "날짜 없음"}</span>
+              {l ? (l.kind_name && <span className="log-kind">{l.kind_name}</span>) : <span className="log-kind">사진 · 영상</span>}
+              <span className="log-src">{l ? (field ? "현장" : "사무실") : e.src}</span>
+              {(l ? l.created_by_name : e.who) && <span className="log-who">{l ? l.created_by_name : e.who}</span>}
+              {l && l.mine && editingId !== l.id && (
+                <button type="button" className="btn btn-secondary btn-xs log-edit-btn" disabled={busy} onClick={() => onEdit(l.id)}>고치기</button>
+              )}
+            </div>
+            {l && (editingId === l.id ? (
+              <LogEditForm log={l} kinds={kinds} busy={busy} onSave={(f) => onSave(l.id, f)} onCancel={onCancel} />
+            ) : (
+              <>
+                <p className="log-content multiline">{l.content}</p>
+                {l.updated && <p className="log-upd">수정됨({fmtDateTime(l.updated.at)} · {l.updated.by_name})</p>}
+              </>
+            ))}
+            {e.photos.length > 0 && (
+              <ul className="thumbs log-media">
+                {e.photos.map((p, i) => {
+                  const Thumb = isVideoPhoto(p) ? VideoThumb : PhotoThumb;
+                  return (
+                    <Thumb key={p.id} photoId={p.id} index={i} onOpen={onOpen}
+                      onRemove={!done && p.mine ? onRemove : null} removing={busy} />
+                  );
+                })}
+              </ul>
+            )}
+          </li>
+        );
+      })}
+    </ol>
   );
 }
 
-// ---- 상세: 기록 ----
+// ---- 상세: 기록 고치기 ----
 
 function LogEditForm({ log, kinds, busy, onSave, onCancel }) {
   const [f, setF] = useState({ log_date: log.log_date || todayLocal(), kind: log.kind || kinds[0].code, content: log.content || "" });
@@ -939,38 +970,10 @@ function LogEditForm({ log, kinds, busy, onSave, onCancel }) {
   );
 }
 
-function LogList({ logs, kinds, editingId, busy, onEdit, onSave, onCancel }) {
-  if (!logs.length) return <p className="muted small">아직 기록이 없습니다.</p>;
-  return (
-    <ol className="logs">
-      {logs.map((l) => (
-        <li key={l.id} className={"log" + (l.source === "field" ? " log-field" : "")}>
-          <div className="log-head">
-            <span className="log-date">{l.log_date}</span>
-            {l.kind_name && <span className="log-kind">{l.kind_name}</span>}
-            <span className="log-src">{l.source === "field" ? "현장" : "사무실"}</span>
-            {l.created_by_name && <span className="log-who">{l.created_by_name}</span>}
-            {l.mine && editingId !== l.id && (
-              <button type="button" className="btn btn-secondary btn-xs log-edit-btn" disabled={busy} onClick={() => onEdit(l.id)}>고치기</button>
-            )}
-          </div>
-          {editingId === l.id ? (
-            <LogEditForm log={l} kinds={kinds} busy={busy} onSave={(f) => onSave(l.id, f)} onCancel={onCancel} />
-          ) : (
-            <>
-              <p className="log-content multiline">{l.content}</p>
-              {l.updated && <p className="log-upd">수정됨({fmtDateTime(l.updated.at)} · {l.updated.by_name})</p>}
-            </>
-          )}
-        </li>
-      ))}
-    </ol>
-  );
-}
-
-// ---- 상세: 현장 보고 올리기 ----
-// 카톡 올리듯: 문구 고르기 · 글 · 사진 · 영상을 한 번에 → [올리기]. 글이 있으면 기록 먼저, 그다음 파일을 하나씩.
-// 실패한 파일은 목록에 남아 [실패한 것 다시 올리기] 로 그것만 다시 보낸다.
+// ---- 상세: 현장 보고 ----
+// 문구 고르기 · 글 · 사진 · 영상 · '작업이 끝났음' 체크를 한 번에 → [보고 올리기].
+// 순서: 글이 있으면 기록 먼저 → 그 기록에 묶어 파일을 하나씩 → 체크했고 파일이 다 올라갔으면 작업 완료 보고.
+// 실패한 파일은 목록에 남아 [실패한 것 다시 올리기] 로 그것만 다시 보낸다(같은 기록에 묶인다). 그때는 완료 보고를 하지 않는다.
 
 function PendingThumb({ item, onRemove, disabled }) {
   return (
@@ -992,7 +995,7 @@ function PendingThumb({ item, onRemove, disabled }) {
   );
 }
 
-function Composer({ c, kinds, phrases, onPosted, begin, end, locked, pendingRef }) {
+function Composer({ c, kinds, phrases, onPosted, begin, end, locked }) {
   const [text, setText] = useState("");
   const [kind, setKind] = useState(kinds[0].code);
   const [date, setDate] = useState(todayLocal);
@@ -1001,6 +1004,8 @@ function Composer({ c, kinds, phrases, onPosted, begin, end, locked, pendingRef 
   const [phase, setPhase] = useState(""); // "" | prepare | log | upload
   const [up, setUp] = useState(null);
   const [showPhrases, setShowPhrases] = useState(false);
+  const [finish, setFinish] = useState(false); // 이번에 작업이 끝났음
+  const logIdRef = useRef(null); // 이번 보고에서 만든 기록 — 실패한 파일을 다시 올릴 때도 여기에 묶는다
   const fileRef = useRef(null);
   const textRef = useRef(null);
   const itemsRef = useRef(items);
@@ -1011,8 +1016,6 @@ function Composer({ c, kinds, phrases, onPosted, begin, end, locked, pendingRef 
 
   const done = !!c.field_done_at;
   const busy = !!phase || locked;
-  // 아직 안 올린 글 · 파일 수 — [작업 완료 보고] 전에 먼저 올리라고 알리는 데 쓴다
-  pendingRef.current = (text.trim() ? 1 : 0) + (done ? 0 : items.length);
   const mine = (c.photos || []).filter((p) => p.uploaded_by === "field");
   const photoRoom = PHOTO_MAX - mine.filter((p) => !isVideoPhoto(p)).length - items.filter((x) => x.kind === "photo").length;
   const videoRoom = VIDEO_MAX - mine.filter(isVideoPhoto).length - items.filter((x) => x.kind === "video").length;
@@ -1065,7 +1068,8 @@ function Composer({ c, kinds, phrases, onPosted, begin, end, locked, pendingRef 
   const submit = async () => {
     const content = text.trim();
     const todo = done ? [] : items.filter((x) => x.state !== "ok");
-    if (!content && !todo.length) {
+    const wantDone = !done && finish;
+    if (!content && !todo.length && !wantDone) {
       setMsgs([{ kind: "warn", text: "올릴 글이나 사진 · 영상을 넣어 주세요" }]);
       return;
     }
@@ -1073,14 +1077,16 @@ function Composer({ c, kinds, phrases, onPosted, begin, end, locked, pendingRef 
       setMsgs([{ kind: "warn", text: `글은 ${CONTENT_MAX.toLocaleString()}자까지 쓸 수 있습니다` }]);
       return;
     }
-    if (!lock(content ? "log" : "upload")) return;
+    if (wantDone && !window.confirm("작업 완료로 보고합니다. 완료 보고 뒤에는 사진 · 영상을 더 올리거나 지울 수 없습니다(글은 계속 올릴 수 있습니다). 올릴까요?")) return;
+    if (!lock(content ? "log" : todo.length ? "upload" : "done")) return;
     setMsgs([]);
     const out = [];
     let changed = false;
     // 1) 글 → 기록 한 줄
     if (content) {
       try {
-        await api(`/cases/${c.id}/logs`, { method: "POST", body: { content, kind, log_date: date || todayLocal() } });
+        const r = await api(`/cases/${c.id}/logs`, { method: "POST", body: { content, kind, log_date: date || todayLocal() } });
+        logIdRef.current = r && r.id ? r.id : null;
         setText("");
         changed = true;
         out.push({ kind: "ok", text: "기록을 올렸습니다" });
@@ -1090,7 +1096,8 @@ function Composer({ c, kinds, phrases, onPosted, begin, end, locked, pendingRef 
         return; // 글을 그대로 두고 멈춘다(파일은 아직 안 보냄)
       }
     }
-    // 2) 파일을 하나씩
+    // 2) 파일을 하나씩 — 이번 보고의 기록에 묶는다
+    let allUp = true;
     if (todo.length) {
       setPhase("upload");
       let ok = 0;
@@ -1101,7 +1108,7 @@ function Composer({ c, kinds, phrases, onPosted, begin, end, locked, pendingRef 
         const label = it.kind === "video" ? "영상 올리는 중" : "사진 올리는 중";
         setUp({ label, current: i + 1, total: todo.length, pct: null });
         try {
-          await uploadMedia(c.id, it, i + 1, it.kind === "video" ? (pct) => setUp({ label, current: i + 1, total: todo.length, pct }) : null);
+          await uploadMedia(c.id, it, i + 1, it.kind === "video" ? (pct) => setUp({ label, current: i + 1, total: todo.length, pct }) : null, logIdRef.current);
           ok += 1;
           changed = true;
           if (it.preview) URL.revokeObjectURL(it.preview);
@@ -1114,23 +1121,42 @@ function Composer({ c, kinds, phrases, onPosted, begin, end, locked, pendingRef 
         }
       }
       setUp(null);
+      allUp = ok === todo.length;
       if (ok) out.push({ kind: "ok", text: `사진 · 영상 ${ok}개를 올렸습니다` });
       if (closed) {
         // 남은 파일은 더 올릴 수 없으니 목록을 비우고, 건을 다시 읽어 '현장 완료 보고됨'으로 바꾼다
         setItems((list) => { list.forEach((x) => { if (x.preview) URL.revokeObjectURL(x.preview); }); return []; });
         out.push({ kind: "warn", text: `${todo.length - ok}개를 올리지 못했습니다 — ${lastErr}` });
         changed = true;
-      } else if (ok < todo.length) out.push({ kind: "warn", text: `${todo.length - ok}개를 올리지 못했습니다 — ${lastErr || NET_MSG}. 아래 [실패한 것 다시 올리기]를 눌러 주세요` });
+      } else if (!allUp) out.push({ kind: "warn", text: `${todo.length - ok}개를 올리지 못했습니다 — ${lastErr || NET_MSG}. 아래 [실패한 것 다시 올리기]를 눌러 주세요` });
+    }
+    if (allUp) logIdRef.current = null; // 이번 보고 끝 — 다음 보고는 새 기록에 묶인다
+    // 3) 작업 완료 보고 — 파일이 다 올라갔을 때만
+    if (wantDone) {
+      if (!allUp) {
+        out.push({ kind: "warn", text: "사진 · 영상이 다 올라가지 않아 작업 완료 보고는 하지 않았습니다. [실패한 것 다시 올리기]로 다 올라가면 완료 보고도 같이 올립니다" });
+      } else {
+        setPhase("done");
+        try {
+          await api(`/cases/${c.id}/done`, { method: "POST", body: { note: null } });
+          setFinish(false);
+          out.push({ kind: "ok", text: "작업 완료 보고를 올렸습니다" });
+        } catch (err) {
+          if (err.status === 401) { end(); return; }
+          out.push({ kind: "error", text: `작업 완료 보고를 하지 못했습니다 — ${err.message}` });
+        }
+        changed = true;
+      }
     }
     setMsgs(out);
     unlock();
     if (changed) onPosted();
   };
 
-  const canSend = !busy && (text.trim() || (!done && items.length));
+  const canSend = !busy && (text.trim() || (!done && (items.length || finish)));
   return (
     <div className="card composer" id="report">
-      <h2 className="section-title">현장 보고 올리기</h2>
+      <h2 className="section-title">현장 보고</h2>
       <Messages items={msgs} />
       <div className="field">
         <div className="field-top">
@@ -1175,13 +1201,25 @@ function Composer({ c, kinds, phrases, onPosted, begin, end, locked, pendingRef 
         </div>
       )}
 
+      {done ? (
+        <p className="done-line" role="status">
+          현장 완료 보고됨({fmtDateTime(c.field_done_at)}{c.field_done_by_name ? ` · ${c.field_done_by_name}` : ""})
+        </p>
+      ) : (
+        <label className="check-line" htmlFor="r-finish">
+          <input id="r-finish" type="checkbox" checked={finish} onChange={(e) => setFinish(e.target.checked)} disabled={busy} />
+          <span>이번에 작업이 끝났음 <span className="opt">(사무실에 '현장 완료'로 알림)</span></span>
+        </label>
+      )}
+
       {up && <UploadProgress up={up} />}
       <button type="button" className="btn btn-primary btn-lg btn-block" disabled={!canSend} onClick={submit}>
         {phase === "log" ? <><Spinner /> 기록 올리는 중…</>
           : phase === "upload" ? <><Spinner /> 올리는 중…</>
+          : phase === "done" ? <><Spinner /> 완료 보고하는 중…</>
           : phase === "prepare" ? <><Spinner /> 준비하는 중…</>
           : !done && failed && !text.trim() && failed === items.length ? `실패한 것 다시 올리기 (${failed})`
-          : !done && items.length ? `올리기 (사진 · 영상 ${items.length}개)` : "올리기"}
+          : `보고 올리기${!done && items.length ? ` (사진 · 영상 ${items.length}개)` : ""}${!done && finish ? " · 작업 완료" : ""}`}
       </button>
       {showPhrases && <PhraseSheet phrases={phrases} selected={pickedPhrases} onDone={onPhrases} onClose={closePhrases} />}
     </div>
@@ -1195,13 +1233,11 @@ function CaseScreen({ id, kinds, phrases }) {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [msgs, setMsgs] = useState([]);
-  const [busy, setBusy] = useState(""); // remove | log | done
+  const [busy, setBusy] = useState(""); // remove | log | compose
   const [editingId, setEditingId] = useState(null);
-  const [askDone, setAskDone] = useState(false);
-  const [doneError, setDoneError] = useState("");
   const [viewer, setViewer] = useState(null); // {url, kind}
   const busyRef = useRef(false);
-  const pendingRef = useRef(0);
+  const historyRef = useRef(null);
 
   const reload = useCallback(async (quiet) => {
     if (!quiet) setLoading(true);
@@ -1262,36 +1298,14 @@ function CaseScreen({ id, kinds, phrases }) {
     end();
   };
 
-  const closeDone = useCallback(() => setAskDone(false), []);
-  const openDone = () => {
-    // 고르기만 하고 [올리기]를 안 누른 글 · 사진이 있으면 먼저 올리게 한다(완료 보고 뒤에는 사진을 못 올린다)
-    if (pendingRef.current > 0) {
-      setMsgs([{ kind: "warn", text: "아직 올리지 않은 글 · 사진 · 영상이 있습니다. '현장 보고 올리기'의 [올리기]를 먼저 눌러 주세요" }]);
-      window.scrollTo(0, 0);
-      return;
-    }
-    setMsgs([]);
-    setDoneError("");
-    setAskDone(true);
-  };
-  const reportDone = async (note) => {
-    if (!begin("done")) return;
-    setDoneError("");
-    try {
-      const r = await api(`/cases/${id}/done`, { method: "POST", body: { note: note.trim() || null } });
-      setC(r);
-      setAskDone(false);
-      setMsgs([{ kind: "ok", text: "작업 완료 보고를 올렸습니다" }]);
-    } catch (e) {
-      if (e.status === 409) { // 이미 보고됨 — 창을 닫고 건을 다시 읽는다
-        setAskDone(false);
-        setMsgs([{ kind: "error", text: e.message }]);
-        reload(true);
-      } else {
-        setDoneError(e.message); // 창은 그대로(쓴 메모 유지), 문구는 창 안에
-      }
-    }
-    end();
+  // 보고를 올린 뒤: 다시 읽고 이력 맨 위(방금 올린 것)로
+  const afterPost = async () => {
+    await reload(true);
+    // 새 이력이 화면에 그려진 뒤에 움직인다(바로 부르면 문서가 아직 짧아 덜 내려간다)
+    setTimeout(() => requestAnimationFrame(() => {
+      const el = historyRef.current;
+      if (el && el.scrollIntoView) el.scrollIntoView({ block: "start", behavior: "smooth" });
+    }), 60);
   };
 
   if (loading && !c) {
@@ -1309,8 +1323,7 @@ function CaseScreen({ id, kinds, phrases }) {
   }
 
   const photos = c.photos || [];
-  const customerMedia = photos.filter((p) => p.uploaded_by === "customer");
-  const staffMedia = photos.filter((p) => p.uploaded_by !== "customer");
+  const logs = c.logs || [];
   const done = !!c.field_done_at;
   const addr = [c.site_address, c.site_address_detail].filter((x) => x && String(x).trim()).join(" ");
   const part = [c.item_name, c.part_no].filter((x) => x && String(x).trim()).join(" / ");
@@ -1358,37 +1371,16 @@ function CaseScreen({ id, kinds, phrases }) {
         </dl>
       </div>
 
-      <div className="card">
-        <h2 className="section-title">사진 · 영상</h2>
-        <MediaGroup title="고객이 올린 것" list={customerMedia} onOpen={openViewer} empty="고객이 올린 사진 · 영상이 없습니다." />
-        <MediaGroup title="직원 · 현장" list={staffMedia} onOpen={openViewer} empty="직원 · 현장 사진이 없습니다."
-          onRemove={done ? null : removePhoto} removing={anyBusy} />
-      </div>
-
-      <div className="card">
-        <h2 className="section-title">처리 기록 <span className="opt">({(c.logs || []).length}건)</span></h2>
-        <LogList logs={c.logs || []} kinds={kinds} editingId={editingId} busy={anyBusy}
-          onEdit={(lid) => { setMsgs([]); setEditingId(lid); }} onSave={saveLog} onCancel={() => setEditingId(null)} />
-      </div>
-
       <Composer c={c} kinds={kinds} phrases={phrases} begin={begin} end={end} locked={anyBusy && busy !== "compose"}
-        pendingRef={pendingRef} onPosted={() => reload(true)} />
+        onPosted={afterPost} />
 
-      <div className="card done-card">
-        <h2 className="section-title">작업 완료 보고</h2>
-        {done ? (
-          <p className="done-line">현장 완료 보고됨({fmtDateTime(c.field_done_at)}{c.field_done_by_name ? ` · ${c.field_done_by_name}` : ""})</p>
-        ) : (
-          <>
-            <p className="hint">현장 작업을 다 마쳤으면 눌러 주세요. 사무실에 '현장 완료'로 알려집니다.</p>
-            <button type="button" className="btn btn-primary btn-lg btn-block" disabled={anyBusy} onClick={openDone}>
-              작업 완료 보고
-            </button>
-          </>
-        )}
+      <div className="card" ref={historyRef}>
+        <h2 className="section-title">이력 <span className="opt">({logs.length + photos.length ? `기록 ${logs.length}건 · 사진 · 영상 ${photos.length}개` : "없음"})</span></h2>
+        <Timeline logs={logs} photos={photos} kinds={kinds} editingId={editingId} busy={anyBusy} done={done}
+          onEdit={(lid) => { setMsgs([]); setEditingId(lid); }} onSave={saveLog} onCancel={() => setEditingId(null)}
+          onOpen={openViewer} onRemove={removePhoto} />
       </div>
 
-      {askDone && <DoneSheet busy={busy === "done"} error={doneError} onSubmit={reportDone} onClose={closeDone} />}
       {viewer && <PhotoViewer url={viewer.url} kind={viewer.kind} onClose={closeViewer} />}
     </section>
   );
