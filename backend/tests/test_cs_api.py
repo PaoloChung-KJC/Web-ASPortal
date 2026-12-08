@@ -313,6 +313,42 @@ class CsApiTest(unittest.TestCase):
         self.assertIsNone(self.db.get(AsCasePhoto, p.id))
         self.assertTrue((self.tmp / "_trash" / p.stored_name).is_file())
 
+    def test_photo_with_log_id(self):
+        cid = self.case()
+        lid = self.add_log(cid).json()["id"]
+        r = self.client.post(f"/api/cs/cases/{cid}/photos", headers=self.h(),
+                             files={"file": ("a.jpg", JPEG, "application/octet-stream")}, data={"log_id": str(lid)})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.json()["log_id"], lid)
+        self.assertEqual(self.db.get(AsCasePhoto, r.json()["id"]).log_id, lid)
+        d = self.client.get(f"/api/cs/cases/{cid}", headers=self.h()).json()
+        ph = [p for p in d["photos"] if p["id"] == r.json()["id"]][0]
+        self.assertEqual(ph["log_id"], lid)
+        self.assertTrue(ph["created_at"])
+        # log_id 없이 올리면 묶이지 않는다
+        r2 = self.photo(cid)
+        self.assertEqual(r2.status_code, 200, r2.text)
+        self.assertIsNone(self.db.get(AsCasePhoto, r2.json()["id"]).log_id)
+
+    def test_photo_log_id_must_be_my_field_log_of_this_case(self):
+        cid = self.case()
+        other = self.case()
+        theirs = self.add_log(cid, self.tokL).json()["id"]
+        mine_other_case = self.add_log(other).json()["id"]
+        office = AsCaseLog(case_id=cid, content="사무실 메모", log_date="2026-12-01")
+        self.db.add(office)
+        self.db.commit()
+        n0 = self.db.query(AsCasePhoto).count()
+        files0 = sorted(p.name for p in self.tmp.rglob("*") if p.is_file())
+        for bad in (str(theirs), str(mine_other_case), str(office.id), "999999", "abc"):
+            r = self.client.post(f"/api/cs/cases/{cid}/photos", headers=self.h(),
+                                 files={"file": ("a.jpg", JPEG, "application/octet-stream")}, data={"log_id": bad})
+            self.assertEqual(r.status_code, 400, (bad, r.text))
+            self.assertEqual(r.json()["detail"], cs_mod.LOG_NOT_MINE_FOR_PHOTO)
+        self.db.expire_all()
+        self.assertEqual(self.db.query(AsCasePhoto).count(), n0)
+        self.assertEqual(sorted(p.name for p in self.tmp.rglob("*") if p.is_file()), files0)
+
     def test_video_upload(self):
         cid = self.case()
         with self.assertLogs(video_mod.log, "WARNING"):   # ffmpeg 없음 → 자르지 못한다는 경고

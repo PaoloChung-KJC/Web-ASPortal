@@ -44,6 +44,7 @@ NOT_MY_PHOTO = "내가 올린 현장 사진만 지울 수 있습니다"
 DONE_ALREADY = "이미 작업 완료 보고를 했습니다"
 DONE_NO_UPLOAD = "작업 완료 보고 뒤에는 사진을 올릴 수 없습니다"
 DONE_NO_DELETE = "작업 완료 보고 뒤에는 사진을 지울 수 없습니다"
+LOG_NOT_MINE_FOR_PHOTO = "같이 올릴 기록을 찾지 못했습니다"
 LOG_KIND_GROUP = "AS_LOG_KIND"
 PRODUCT_GROUP = "AS_PRODUCT_GROUP"
 PHRASE_GROUP = "AS_FIELD_PHRASE"
@@ -110,7 +111,8 @@ def _detail(db: Session, c: AsCase, me: AppUser) -> dict:
     photos = db.query(AsCasePhoto).filter(AsCasePhoto.case_id == c.id).order_by(AsCasePhoto.id).all()
     d["logs"] = [_log_dict(l, kinds, me) for l in logs]
     d["photos"] = [{"id": p.id, "uploaded_by": p.uploaded_by, "content_type": p.content_type,
-                    "uploaded_by_name": p.uploaded_by_name, "mine": _is_mine_photo(p, me)} for p in photos]
+                    "uploaded_by_name": p.uploaded_by_name, "mine": _is_mine_photo(p, me),
+                    "log_id": p.log_id, "created_at": p.created_at} for p in photos]
     return d
 
 
@@ -278,23 +280,40 @@ def edit_log(case_id: int, log_id: int, payload: Any = Body(None), db: Session =
 
 # ---- 사진 · 영상 ----
 
+def _photo_log_id(db: Session, c: AsCase, raw: Optional[str], user: AppUser) -> Optional[int]:
+    """사진을 묶을 기록 — 이 건의 내 현장 기록만. 비었으면 묶지 않는다."""
+    if raw in (None, ""):
+        return None
+    try:
+        lid = int(raw)
+    except (TypeError, ValueError):
+        raise HTTPException(400, LOG_NOT_MINE_FOR_PHOTO)
+    log = db.get(AsCaseLog, lid)
+    if not log or log.case_id != c.id or not _is_mine_log(log, user):
+        raise HTTPException(400, LOG_NOT_MINE_FOR_PHOTO)
+    return lid
+
+
 @router.post("/cases/{case_id}/photos")
 def upload_photo(case_id: int, file: UploadFile = File(...), trim_start: Optional[str] = Form(None),
-                 trim_end: Optional[str] = Form(None), db: Session = Depends(get_db),
-                 user: AppUser = Depends(get_cs_user)):
+                 trim_end: Optional[str] = Form(None), log_id: Optional[str] = Form(None),
+                 db: Session = Depends(get_db), user: AppUser = Depends(get_cs_user)):
     # trim_start · trim_end: 1분이 넘는 영상에서 고른 구간(초). 있으면 그 구간(최대 1분)만 남긴다
     trim = as_video.parse_trim(trim_start, trim_end)
     c = _get_case(db, case_id)
     if c.field_done_at is not None:
         raise HTTPException(409, DONE_NO_UPLOAD)
+    link = _photo_log_id(db, c, log_id, user)   # 파일을 받기 전에 본다
     try:
         p = as_video.receive_upload(db, c, file, trim, "field", _name(user), user.id)
+        p.log_id = link
         touch_report(db, c.id)
         db.commit()
     except BaseException:
         db.rollback()
         raise
-    return {"id": p.id, "orig_name": p.orig_name, "kind": "video" if as_video.is_video(p.content_type) else "photo"}
+    return {"id": p.id, "orig_name": p.orig_name, "kind": "video" if as_video.is_video(p.content_type) else "photo",
+            "log_id": p.log_id}
 
 
 @router.delete("/cases/{case_id}/photos/{pid}")

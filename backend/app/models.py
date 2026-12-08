@@ -161,6 +161,7 @@ class AsCasePhoto(Base):
     uploaded_by = Column(String(10), nullable=False)  # customer / staff
     uploaded_by_name = Column(String(60))
     uploaded_by_user_id = Column(Integer)  # 현장 직원이 올린 사진의 주인(app_user.id)
+    log_id = Column(Integer)  # 같이 올린 현장 기록(as_case_log.id) — FK 없음. 칸 주인은 CRM(seed 가 더함, 2026-12-08)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
 
