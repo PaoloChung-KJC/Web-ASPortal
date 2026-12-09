@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session, contains_eager
 from ..config import OIDC_CLIENT_ID, OIDC_REDIRECT_URI
 from ..database import get_db
 from ..models import AppUser, AsCase, AsCaseCost, AsCaseLog, AsCasePhoto, CommonCode, CommonCodeGroup, Company
+from ..services.photo_name import parse_taken
 from ..services import photo as as_photo
 from ..services import video as as_video
 from ..services.case_rules import code_names, today_kst
@@ -437,6 +438,7 @@ def _photo_log_id(db: Session, c: AsCase, raw: Optional[str], user: AppUser) -> 
 @router.post("/cases/{case_id}/photos")
 def upload_photo(case_id: int, file: UploadFile = File(...), trim_start: Optional[str] = Form(None),
                  trim_end: Optional[str] = Form(None), log_id: Optional[str] = Form(None),
+                 taken_at: Optional[str] = Form(None),
                  db: Session = Depends(get_db), user: AppUser = Depends(get_cs_user)):
     # trim_start · trim_end: 1분이 넘는 영상에서 고른 구간(초). 있으면 그 구간(최대 1분)만 남긴다
     trim = as_video.parse_trim(trim_start, trim_end)
@@ -447,7 +449,8 @@ def upload_photo(case_id: int, file: UploadFile = File(...), trim_start: Optiona
         # log_id · created_at 은 INSERT 에 같이 넣는다 — CS DB 계정은 as_case_photo 에 UPDATE 권한이 없다 (261209 운영 500)
         # created_at: 완료 시각과 같은 시계로(DB 기본값은 SQLite 에서 초 단위)
         p = as_video.receive_upload(db, c, file, trim, "field", _name(user), user.id,
-                                    log_id=link, created_at=datetime.now(timezone.utc))
+                                    log_id=link, created_at=datetime.now(timezone.utc),
+                                    taken_at=parse_taken(taken_at))   # 찍은 시각(EXIF) — 영상은 쓰지 않는다
         touch_report(db, c.id)
         db.commit()
     except BaseException:

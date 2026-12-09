@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 
 from ..database import get_db
 from ..models import AsCase, AsCaseLog, AsCasePhoto, AsPortalAccount, CommonCode, CommonCodeGroup, RecordRevision
+from ..services.photo_name import parse_taken
 from ..services import photo as as_photo
 from ..services import video as as_video
 from ..services.case_rules import (
@@ -348,8 +349,8 @@ def cancel_case(case_id: int, db: Session = Depends(get_db), account: AsPortalAc
 
 @router.post("/cases/{case_id}/photos")
 def upload_photo(case_id: int, file: UploadFile = File(...), trim_start: Optional[str] = Form(None),
-                 trim_end: Optional[str] = Form(None), db: Session = Depends(get_db),
-                 account: AsPortalAccount = Depends(get_active_account)):
+                 trim_end: Optional[str] = Form(None), taken_at: Optional[str] = Form(None),
+                 db: Session = Depends(get_db), account: AsPortalAccount = Depends(get_active_account)):
     # trim_start · trim_end: 1분이 넘는 영상에서 고객이 고른 구간(초). 있으면 그 구간(최대 1분)만 남긴다
     trim = None
     if trim_start not in (None, ""):
@@ -362,7 +363,8 @@ def upload_photo(case_id: int, file: UploadFile = File(...), trim_start: Optiona
     file.file.seek(0)
     if as_photo.sniff_image(head):
         data = file.file.read(as_photo.MAX_BYTES + 1)
-        p = as_photo.save_photo(db, c, data, file.filename or "", "customer", by_name)
+        p = as_photo.save_photo(db, c, data, file.filename or "", "customer", by_name,
+                                taken_at=parse_taken(taken_at))   # 찍은 시각(EXIF, 2026-12-09)
         db.commit()
         return {"id": p.id, "orig_name": p.orig_name, "kind": "photo"}
     if not as_video.sniff_video(head):

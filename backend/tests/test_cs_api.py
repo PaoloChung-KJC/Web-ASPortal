@@ -345,7 +345,8 @@ class CsApiTest(unittest.TestCase):
         lid = self.add_log(cid).json()["id"]
         rs = [self.photo(cid),
               self.client.post(f"/api/cs/cases/{cid}/photos", headers=self.h(),
-                               files={"file": ("a.jpg", JPEG, "application/octet-stream")}, data={"log_id": str(lid)}),
+                               files={"file": ("a.jpg", JPEG, "application/octet-stream")},
+                               data={"log_id": str(lid), "taken_at": "2026-12-01T10:14:12"}),
               self.client.post(f"/api/cs/cases/{cid}/photos", headers=self.h(),
                                files={"file": ("v.mp4", MP4, "video/mp4")}, data={"log_id": str(lid)})]
         for r in rs:
@@ -355,6 +356,17 @@ class CsApiTest(unittest.TestCase):
         rows = [self.db.get(AsCasePhoto, r.json()["id"]) for r in rs]
         self.assertEqual([x.log_id for x in rows], [None, lid, lid])
         self.assertTrue(all(x.created_at is not None for x in rows))
+        # 찍은 시각(2026-12-09): 사진만 · INSERT 에 같이. 저장은 UTC(SQLite 는 시간대를 버림)
+        self.assertEqual([x.taken_at.replace(tzinfo=None) if x.taken_at else None for x in rows],
+                         [None, datetime(2026, 12, 1, 1, 14, 12), None])
+
+    def test_photo_bad_taken_at_is_ignored(self):
+        cid = self.case()
+        for v in ("2099-01-01T00:00:00", "nonsense", ""):
+            r = self.client.post(f"/api/cs/cases/{cid}/photos", headers=self.h(),
+                                 files={"file": ("a.jpg", JPEG, "image/jpeg")}, data={"taken_at": v})
+            self.assertEqual(r.status_code, 200, r.text)
+            self.assertIsNone(self.db.get(AsCasePhoto, r.json()["id"]).taken_at)
 
     def test_photo_log_id_must_be_my_field_log_of_this_case(self):
         cid = self.case()

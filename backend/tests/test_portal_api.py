@@ -395,6 +395,22 @@ class PortalApiTest(unittest.TestCase):
         self.assertEqual(self.photo(cid).status_code, 409)
         self.assertEqual(self.photo(cid, data=b"not an image").status_code, 409)
 
+    def test_photo_taken_at_saved_as_utc(self):
+        """찍은 시각(2026-12-09) — 브라우저가 EXIF 에서 읽어 보낸 한국 시간. 틀린 값은 버리고 올리기는 된다."""
+        from app.models import AsCasePhoto
+        cid = self.create()["id"]
+        ok = self.client.post(f"/api/portal/cases/{cid}/photos", headers=self.h(),
+                              files={"file": ("a.jpg", JPEG, "image/jpeg")}, data={"taken_at": "2026-12-01T10:14:12"})
+        bad = self.client.post(f"/api/portal/cases/{cid}/photos", headers=self.h(),
+                               files={"file": ("b.jpg", JPEG, "image/jpeg")}, data={"taken_at": "2026:12:01 10:14:12"})
+        self.assertEqual((ok.status_code, bad.status_code), (200, 200), bad.text)
+        db = sessionmaker(bind=self.db.get_bind())()
+        try:
+            self.assertEqual(db.get(AsCasePhoto, ok.json()["id"]).taken_at.replace(tzinfo=None), datetime(2026, 12, 1, 1, 14, 12))
+            self.assertIsNone(db.get(AsCasePhoto, bad.json()["id"]).taken_at)
+        finally:
+            db.close()
+
     def test_photo_delete_only_received_and_own(self):
         cid = self.create()["id"]
         pid = self.photo(cid).json()["id"]

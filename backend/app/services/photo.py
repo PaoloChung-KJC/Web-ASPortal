@@ -5,6 +5,7 @@
 """
 import logging
 from pathlib import Path
+from datetime import timezone
 from typing import Optional
 from uuid import uuid4
 
@@ -39,7 +40,8 @@ def sniff_image(data: bytes):
 
 
 def save_photo(db, case, data: bytes, orig_name: str, by: str, by_name: str,
-               by_user_id: Optional[int] = None, *, log_id: Optional[int] = None, created_at=None) -> AsCasePhoto:
+               by_user_id: Optional[int] = None, *, log_id: Optional[int] = None, created_at=None,
+               taken_at=None) -> AsCasePhoto:
     """파일을 먼저 쓰고 성공하면 행을 추가한다(flush). 커밋은 호출한 쪽.
 
     사진 폴더(NAS 공유 폴더)에 쓰지 못하면 503 — 접수 건과 DB 는 건드리지 않는다.
@@ -65,7 +67,9 @@ def save_photo(db, case, data: bytes, orig_name: str, by: str, by_name: str,
         raise HTTPException(503, STORAGE_DOWN)
     photo = AsCasePhoto(case_id=case.id, stored_name=stored_name, orig_name=(orig_name or "")[:120],
                         content_type=content_type, size=len(data), uploaded_by=by, uploaded_by_name=by_name,
-                        uploaded_by_user_id=by_user_id, log_id=log_id)
+                        uploaded_by_user_id=by_user_id, log_id=log_id,
+                        # 찍은 시각도 INSERT 에 같이(UPDATE 권한 없음). UTC 로 — CRM 과 같은 규칙
+                        taken_at=taken_at.astimezone(timezone.utc) if taken_at else None)
     if created_at is not None:   # INSERT 에 같이 넣는다 — CS DB 계정은 이 표에 UPDATE 권한이 없다 (261209)
         photo.created_at = created_at
     db.add(photo)
