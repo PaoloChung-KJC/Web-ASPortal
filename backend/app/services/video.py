@@ -128,7 +128,7 @@ def _seconds(v) -> float:
 
 
 def receive_upload(db, case, file, trim, by: str, by_name: str, by_user_id: Optional[int] = None, *,
-                   log_id: Optional[int] = None, created_at=None, taken_at=None) -> AsCasePhoto:
+                   log_id: Optional[int] = None, created_at=None, taken_at=None, taken_src=None) -> AsCasePhoto:
     """올린 파일(UploadFile) 하나를 사진 또는 영상으로 저장하고 행을 돌려준다(flush). 커밋은 부른 쪽.
 
     사진: 시그니처 확인 → photo.save_photo. 영상: 작업 폴더로 받아(한도를 넘으면 그 자리에서 멈춘다),
@@ -140,7 +140,8 @@ def receive_upload(db, case, file, trim, by: str, by_name: str, by_user_id: Opti
     if as_photo.sniff_image(head):
         data = file.file.read(as_photo.MAX_BYTES + 1)
         return as_photo.save_photo(db, case, data, file.filename or "", by, by_name, by_user_id=by_user_id,
-                                   log_id=log_id, created_at=created_at, taken_at=taken_at)
+                                   log_id=log_id, created_at=created_at, taken_at=taken_at,
+                                   taken_src=taken_src)
     kind = sniff_video(head)
     if not kind:
         raise HTTPException(400, NOT_VIDEO)

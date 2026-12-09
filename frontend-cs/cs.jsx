@@ -75,7 +75,10 @@ async function api(path, opts = {}) {
 function uploadMedia(caseId, item, n, onProgress, logId) {
   const form = new FormData();
   if (logId) form.append("log_id", String(logId)); // 같이 올린 기록에 묶는다(이 건의 내 현장 기록만 — 서버가 확인)
-  if (item.taken) form.append("taken_at", item.taken); // 찍은 시각(EXIF) — 사진 이름에 쓴다
+  if (item.taken && item.taken.taken_at) { // 찍은 시각(EXIF, 없으면 파일 날짜) — 사진 이름에 쓴다
+    form.append("taken_at", item.taken.taken_at);
+    if (item.taken.taken_src) form.append("taken_src", item.taken.taken_src);
+  }
   form.append("file", item.blob, item.kind === "video" ? (item.name || `video-${n}.mp4`) : `photo-${n}.jpg`);
   if (item.trim) { // 고른 구간 — 서버가 이 구간(최대 1분)만 남긴다
     form.append("trim_start", item.trim.start.toFixed(3));
@@ -225,6 +228,17 @@ function exifTakenFromTiff(v, t, end) {
   return when(ifd0[0x0132]);   // 파일 수정 시각(카메라가 찍을 때 적는 값)
 }
 
+// 찍은 시각과 출처(2026-12-09) — 사진 속 정보(EXIF)가 먼저. 없으면 파일 수정 날짜를 'file' 로(화면에 '파일 날짜').
+// 수정 날짜가 방금(2분 안)이면 고른 · 받은 시각일 뿐이라 보내지 않는다(아이폰은 고른 시각을 준다)
+async function readPhotoTaken(file) {
+  const exif = await readExifTaken(file);
+  if (exif) return { taken_at: exif, taken_src: "" };
+  const ms = Number(file && file.lastModified) || 0;
+  if (!ms || Date.now() - ms < 120000) return { taken_at: "", taken_src: "" };
+  const d = new Date(ms), p2 = (n) => String(n).padStart(2, "0");
+  return { taken_at: `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}T${p2(d.getHours())}:${p2(d.getMinutes())}:${p2(d.getSeconds())}`, taken_src: "file" };
+}
+
 // 긴 변 2048 · JPEG 100% 로 줄인다(2026-12-09 네 곳 통일). 이미 작은 JPG · PNG 는 원본 그대로(EXIF 도 남는다)
 async function shrinkImage(file) {
   const d = await decodeImage(file);
@@ -309,7 +323,7 @@ async function prepareFiles(files, photoRoom, videoRoom, onStep) {
     }
     if (photoRoom <= 0) { overPhoto += 1; continue; }
     try {
-      const taken = await readExifTaken(f);   // 줄이기 전에 — 줄이면 EXIF 가 지워진다
+      const taken = await readPhotoTaken(f);   // 줄이기 전에 — 줄이면 EXIF 가 지워진다
       const blob = await shrinkImage(f);
       items.push({ key: nextKey(), kind: "photo", blob, taken, name: f.name || "", preview: URL.createObjectURL(blob), state: "wait", error: "" });
       photoRoom -= 1;

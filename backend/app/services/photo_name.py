@@ -32,6 +32,12 @@ def parse_taken(raw, now: Optional[datetime] = None) -> Optional[datetime]:
     return dt
 
 
+def parse_src(raw, taken) -> Optional[str]:
+    """찍은 시각의 출처(2026-12-09). 'file' = 사진 속 정보가 없어 파일 수정 날짜를 대신 쓴 것(화면에 '파일 날짜').
+    None = 사진 속 정보(EXIF) — 기존 줄도 None. 찍은 시각이 없으면 늘 None."""
+    return "file" if taken is not None and str(raw or "").strip() == "file" else None
+
+
 def stamp(dt: Optional[datetime], naive_tz=timezone.utc) -> str:
     """한국 시간 yymmddhhmmss. 시간대 없는 값은 naive_tz 로 본다(SQLite)."""
     if dt is None:

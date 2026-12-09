@@ -360,6 +360,13 @@ class CsApiTest(unittest.TestCase):
         self.assertEqual([x.taken_at.replace(tzinfo=None) if x.taken_at else None for x in rows],
                          [None, datetime(2026, 12, 1, 1, 14, 12), None])
 
+    def test_photo_file_date_source(self):
+        cid = self.case()
+        r = self.client.post(f"/api/cs/cases/{cid}/photos", headers=self.h(), files={"file": ("a.jpg", JPEG, "image/jpeg")},
+                             data={"taken_at": "2026-11-24T11:28:20", "taken_src": "file"})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(self.db.get(AsCasePhoto, r.json()["id"]).taken_src, "file")
+
     def test_photo_bad_taken_at_is_ignored(self):
         cid = self.case()
         for v in ("2099-01-01T00:00:00", "nonsense", ""):

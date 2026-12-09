@@ -163,6 +163,7 @@ class AsCasePhoto(Base):
     uploaded_by_user_id = Column(Integer)  # 현장 직원이 올린 사진의 주인(app_user.id)
     log_id = Column(Integer)  # 같이 올린 현장 기록(as_case_log.id) — FK 없음. 칸 주인은 CRM(seed 가 더함, 2026-12-08)
     taken_at = Column(DateTime(timezone=True))  # 찍은 시각(EXIF, 브라우저가 읽어 보냄). 칸 주인은 CRM(seed, 2026-12-09)
+    taken_src = Column(String(10))  # 'file' = 파일 수정 날짜로 대신. NULL = EXIF. 칸 주인은 CRM (2026-12-09)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
 
