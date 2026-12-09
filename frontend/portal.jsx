@@ -96,6 +96,7 @@ async function api(path, opts = {}) {
 // 사진·영상 한 개 올리기. 진행률(0~100)을 알려 주려고 fetch 대신 XMLHttpRequest — 오류 처리는 api() 와 같게
 function uploadMedia(caseId, item, n, onProgress) {
   const form = new FormData();
+  if (item.taken) form.append("taken_at", item.taken); // 찍은 시각(EXIF) — 사진 이름에 쓴다
   form.append("file", item.blob, item.kind === "video" ? (item.name || `video-${n}.mp4`) : `photo-${n}.jpg`);
   if (item.trim) { // 고른 구간 — 서버가 이 구간(최대 1분)만 남긴다
     form.append("trim_start", item.trim.start.toFixed(3));
@@ -187,11 +188,62 @@ async function decodeImage(file) {
   }
 }
 
+// 사진의 찍은 시각(EXIF DateTimeOriginal) — 'YYYY-MM-DDTHH:MM:SS' 또는 null (2026-12-09).
+// 줄이기(canvas)를 거치면 EXIF 가 지워지므로 줄이기 전 원본에서 읽는다. 앞 128KB 만 본다. 어떤 오류든 null
+async function readExifTaken(file) {
+  try {
+    const v = new DataView(await file.slice(0, 131072).arrayBuffer());
+    if (v.byteLength < 4 || v.getUint16(0) !== 0xFFD8) return null;   // JPEG 만 (PNG · 캡처는 정보 없음)
+    let off = 2;
+    while (off + 4 <= v.byteLength) {
+      const marker = v.getUint16(off), len = v.getUint16(off + 2);
+      if ((marker & 0xFF00) !== 0xFF00 || marker === 0xFFDA || len < 2) return null;
+      if (marker === 0xFFE1 && off + 10 <= v.byteLength && v.getUint32(off + 4) === 0x45786966 && v.getUint16(off + 8) === 0) {
+        return exifTakenFromTiff(v, off + 10, Math.min(v.byteLength, off + 2 + len));
+      }
+      off += 2 + len;
+    }
+    return null;
+  } catch (e) { return null; }
+}
+
+function exifTakenFromTiff(v, t, end) {
+  const bom = v.getUint16(t);
+  if (bom !== 0x4949 && bom !== 0x4D4D) return null;
+  const le = bom === 0x4949;
+  const u16 = (o) => v.getUint16(o, le), u32 = (o) => v.getUint32(o, le);
+  const entries = (ifd) => {   // {태그: 항목 위치}
+    const out = {}, p = t + ifd;
+    if (p + 2 > end) return out;
+    const n = u16(p);
+    for (let i = 0; i < n && p + 2 + i * 12 + 12 <= end; i++) out[u16(p + 2 + i * 12)] = p + 2 + i * 12;
+    return out;
+  };
+  const when = (e) => {   // ASCII 'YYYY:MM:DD HH:MM:SS'
+    if (e === undefined) return null;
+    const at = u32(e + 4) > 4 ? t + u32(e + 8) : e + 8;
+    if (at + 19 > end) return null;
+    let s = "";
+    for (let i = 0; i < 19; i++) s += String.fromCharCode(v.getUint8(at + i));
+    const m = /^(\d{4}):(\d{2}):(\d{2}) (\d{2}):(\d{2}):(\d{2})$/.exec(s);
+    return m ? `${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}` : null;
+  };
+  const ifd0 = entries(u32(t + 4));
+  if (ifd0[0x8769] !== undefined) {
+    const ex = entries(u32(ifd0[0x8769] + 8));
+    const s = when(ex[0x9003]) || when(ex[0x9004]);   // 찍은 시각 · 디지털화 시각
+    if (s) return s;
+  }
+  return when(ifd0[0x0132]);   // 파일 수정 시각(카메라가 찍을 때 적는 값)
+}
+
+// 긴 변 2048 · JPEG 100% 로 줄인다(2026-12-09 네 곳 통일). 이미 작은 JPG · PNG 는 원본 그대로(EXIF 도 남는다)
 async function shrinkImage(file) {
   const d = await decodeImage(file);
   const canvas = document.createElement("canvas");
   try {
     if (!d.w || !d.h) throw new Error("size");
+    if (Math.max(d.w, d.h) <= PHOTO_LONG_SIDE && /^image\/(jpeg|png)$/.test(file.type || "")) return file;
     const scale = Math.min(1, PHOTO_LONG_SIDE / Math.max(d.w, d.h));
     canvas.width = Math.max(1, Math.round(d.w * scale));
     canvas.height = Math.max(1, Math.round(d.h * scale));
@@ -200,7 +252,7 @@ async function shrinkImage(file) {
     ctx.fillStyle = "#ffffff"; // 투명 PNG 는 흰 바탕으로
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     ctx.drawImage(d.src, 0, 0, canvas.width, canvas.height);
-    const out = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.8));
+    const out = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 1.0));
     if (!out) throw new Error("encode");
     return out;
   } finally {
@@ -237,7 +289,8 @@ async function prepareFiles(files, photoRoom, videoRoom) {
     }
     if (photoRoom <= 0) { overPhoto += 1; continue; }
     try {
-      items.push({ kind: "photo", blob: await shrinkImage(f) });
+      const taken = await readExifTaken(f);   // 줄이기 전에 — 줄이면 EXIF 가 지워진다
+      items.push({ kind: "photo", blob: await shrinkImage(f), taken });
       photoRoom -= 1;
     } catch (e) { bad.push(f.name || "사진"); }
   }
