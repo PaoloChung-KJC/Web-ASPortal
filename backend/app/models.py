@@ -143,6 +143,7 @@ class AsCase(Base):
     field_seen_at = Column(DateTime(timezone=True))     # 사무실이 확인한 시각
     field_done_at = Column(DateTime(timezone=True))     # 현장 작업 완료 시각
     field_done_by_name = Column(String(60))             # 완료 보고한 외근 직원
+    from_dlv_item_id = Column(Integer, index=True)       # 납품 일정 수리 회수에서 자동으로 만든 접수 (crm-rma 와 같게, 여기선 안 씀)
 
     company = relationship("Company")
     photos = relationship("AsCasePhoto", cascade="all, delete-orphan", order_by="AsCasePhoto.id")
