@@ -231,7 +231,8 @@ async function shrinkImage(file) {
   const canvas = document.createElement("canvas");
   try {
     if (!d.w || !d.h) throw new Error("size");
-    if (Math.max(d.w, d.h) <= PHOTO_LONG_SIDE && /^image\/(jpeg|png)$/.test(file.type || "")) return file;
+    // 7MB 넘는 원본(큰 PNG 등)은 서버 한도(8MB)에 걸리므로 작아도 다시 만든다
+    if (Math.max(d.w, d.h) <= PHOTO_LONG_SIDE && /^image\/(jpeg|png)$/.test(file.type || "") && file.size <= 7 * 1024 * 1024) return file;
     const scale = Math.min(1, PHOTO_LONG_SIDE / Math.max(d.w, d.h));
     canvas.width = Math.max(1, Math.round(d.w * scale));
     canvas.height = Math.max(1, Math.round(d.h * scale));
