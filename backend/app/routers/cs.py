@@ -444,9 +444,10 @@ def upload_photo(case_id: int, file: UploadFile = File(...), trim_start: Optiona
     # 261208: 작업 완료 보고 뒤에도 올린다 — 화면에 '완료 뒤 추가'로 보이고, 사무실에는 새 현장 보고로 알린다
     link = _photo_log_id(db, c, log_id, user)   # 파일을 받기 전에 본다
     try:
-        p = as_video.receive_upload(db, c, file, trim, "field", _name(user), user.id)
-        p.log_id = link
-        p.created_at = datetime.now(timezone.utc)   # 완료 시각과 같은 시계로(DB 기본값은 SQLite 에서 초 단위)
+        # log_id · created_at 은 INSERT 에 같이 넣는다 — CS DB 계정은 as_case_photo 에 UPDATE 권한이 없다 (261209 운영 500)
+        # created_at: 완료 시각과 같은 시계로(DB 기본값은 SQLite 에서 초 단위)
+        p = as_video.receive_upload(db, c, file, trim, "field", _name(user), user.id,
+                                    log_id=link, created_at=datetime.now(timezone.utc))
         touch_report(db, c.id)
         db.commit()
     except BaseException:

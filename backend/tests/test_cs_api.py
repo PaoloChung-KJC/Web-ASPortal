@@ -332,6 +332,30 @@ class CsApiTest(unittest.TestCase):
         self.assertEqual(r2.status_code, 200, r2.text)
         self.assertIsNone(self.db.get(AsCasePhoto, r2.json()["id"]).log_id)
 
+    def test_photo_upload_never_updates_photo_row(self):
+        """CS DB 계정은 as_case_photo 에 SELECT · INSERT · DELETE 만 있다(UPDATE 없음, deploy/db-account-cs.sql).
+        올리기는 INSERT 한 번으로 끝나야 한다 — 261209 운영에서 넣은 뒤 created_at · log_id 를 고치다 권한 거절(500)."""
+        from sqlalchemy import event
+        seen = []
+        engine = self.db.get_bind()
+        listen = lambda conn, cur, stmt, params, ctx, many: seen.append(stmt)
+        event.listen(engine, "before_cursor_execute", listen)
+        self.addCleanup(event.remove, engine, "before_cursor_execute", listen)
+        cid = self.case()
+        lid = self.add_log(cid).json()["id"]
+        rs = [self.photo(cid),
+              self.client.post(f"/api/cs/cases/{cid}/photos", headers=self.h(),
+                               files={"file": ("a.jpg", JPEG, "application/octet-stream")}, data={"log_id": str(lid)}),
+              self.client.post(f"/api/cs/cases/{cid}/photos", headers=self.h(),
+                               files={"file": ("v.mp4", MP4, "video/mp4")}, data={"log_id": str(lid)})]
+        for r in rs:
+            self.assertEqual(r.status_code, 200, r.text)
+        bad = [x for x in seen if x.lstrip().upper().startswith("UPDATE AS_CASE_PHOTO")]
+        self.assertEqual(bad, [])
+        rows = [self.db.get(AsCasePhoto, r.json()["id"]) for r in rs]
+        self.assertEqual([x.log_id for x in rows], [None, lid, lid])
+        self.assertTrue(all(x.created_at is not None for x in rows))
+
     def test_photo_log_id_must_be_my_field_log_of_this_case(self):
         cid = self.case()
         other = self.case()

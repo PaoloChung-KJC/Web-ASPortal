@@ -77,7 +77,7 @@ def work_file() -> Path:
 
 
 def store_original(db, case, src: Path, orig_name: str, by: str, by_name: str,
-                   by_user_id: Optional[int] = None) -> AsCasePhoto:
+                   by_user_id: Optional[int] = None, *, log_id: Optional[int] = None, created_at=None) -> AsCasePhoto:
     """작업 폴더의 원본(src)을 NAS 사진 폴더에 복사하고 행을 더한다(flush). src 는 지우지 않는다(부른 쪽이 지운다)."""
     with open(src, "rb") as f:
         head = f.read(16)
@@ -102,7 +102,9 @@ def store_original(db, case, src: Path, orig_name: str, by: str, by_name: str,
         raise HTTPException(503, STORAGE_DOWN)
     row = AsCasePhoto(case_id=case.id, stored_name=stored_name, orig_name=(orig_name or "")[:120],
                       content_type=content_type, size=size, uploaded_by=by, uploaded_by_name=by_name,
-                      uploaded_by_user_id=by_user_id)
+                      uploaded_by_user_id=by_user_id, log_id=log_id)
+    if created_at is not None:   # INSERT 에 같이 넣는다 — CS DB 계정은 이 표에 UPDATE 권한이 없다 (261209)
+        row.created_at = created_at
     db.add(row)
     db.flush()
     return row
@@ -125,7 +127,8 @@ def _seconds(v) -> float:
     return x
 
 
-def receive_upload(db, case, file, trim, by: str, by_name: str, by_user_id: Optional[int] = None) -> AsCasePhoto:
+def receive_upload(db, case, file, trim, by: str, by_name: str, by_user_id: Optional[int] = None, *,
+                   log_id: Optional[int] = None, created_at=None) -> AsCasePhoto:
     """올린 파일(UploadFile) 하나를 사진 또는 영상으로 저장하고 행을 돌려준다(flush). 커밋은 부른 쪽.
 
     사진: 시그니처 확인 → photo.save_photo. 영상: 작업 폴더로 받아(한도를 넘으면 그 자리에서 멈춘다),
@@ -136,7 +139,8 @@ def receive_upload(db, case, file, trim, by: str, by_name: str, by_user_id: Opti
     file.file.seek(0)
     if as_photo.sniff_image(head):
         data = file.file.read(as_photo.MAX_BYTES + 1)
-        return as_photo.save_photo(db, case, data, file.filename or "", by, by_name, by_user_id=by_user_id)
+        return as_photo.save_photo(db, case, data, file.filename or "", by, by_name, by_user_id=by_user_id,
+                                   log_id=log_id, created_at=created_at)
     kind = sniff_video(head)
     if not kind:
         raise HTTPException(400, NOT_VIDEO)
@@ -155,7 +159,8 @@ def receive_upload(db, case, file, trim, by: str, by_name: str, by_user_id: Opti
                 out.write(chunk)
         if trim is not None:
             cut = _cut(work, trim[0], trim[1], kind[1])   # 못 자르면 None → 원본 그대로
-        return store_original(db, case, cut or work, file.filename or "", by, by_name, by_user_id=by_user_id)
+        return store_original(db, case, cut or work, file.filename or "", by, by_name, by_user_id=by_user_id,
+                              log_id=log_id, created_at=created_at)
     finally:
         for f in (work, cut):
             if f is not None:
